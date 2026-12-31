@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import Foundation
 import QuartzCore
 import SQLite3
@@ -304,6 +305,52 @@ struct TopOverlayWindow {
     let boundsCG: CGRect
     let layer: Int
     let ownerPID: pid_t
+}
+
+struct GeminiMcpAuth: Codable {
+    let accountEmail: String?
+    let subscriptionTier: String?
+    let refresh: String?
+}
+
+struct GeminiQuotaJson: Codable {
+    let ok: Bool?
+    let subscriptionTier: String?
+    let tierLabel: String?
+    let accountEmail: String?
+    let text: String?
+    let error: String?
+}
+
+struct GeminiSavedProfile {
+    let name: String
+    let email: String?
+    let tier: String?
+    let mcpAuthPath: URL
+}
+
+struct GeminiProfileQuota {
+    let profileName: String
+    let email: String
+    let tier: String
+    let currentPercent: Int?
+    let currentResetLocal: String?
+    let weeklyPercent: Int?
+    let weeklyResetLocal: String?
+    let errorMessage: String?
+    let fetchedAt: Double
+}
+
+struct GeminiAppRunTask: Codable {
+    let task_id: String?
+    let pid: Int32?
+    let status: String?
+    let app_state: String?
+    let conv_title: String?
+    let project_name: String?
+    let task_title: String?
+    let started_ts: Double?
+    let queued_at: Double?
 }
 
 struct MonitorState: Codable {
@@ -730,9 +777,98 @@ struct NotchRenderSnapshot {
     let idleEnvironmentId: String?
     let defaultT3EnvironmentId: String?
     let recentHistory: [HistoryCall]
+    let profiles: [GeminiSavedProfile]
+    let approvedEmails: [String: String]
+    let activeProfileName: String?
+    let quotaByProfile: [String: GeminiProfileQuota]
+    let quotaHeader: String
+    let isCheckingQuota: Bool
+    let isSwitchingAccount: Bool
+    let isLoggingInAccount: Bool
+    let canSwitch: Bool
+    let canRefreshQuota: Bool
     let isPinned: Bool
     let now: TimeInterval
     let isAccessibilityTrusted: Bool
+    let t3Accounts: [T3ProviderAccount]
+    let codexQuotaByInstance: [String: CodexQuotaInfo]
+    let activeT3InstanceIds: Set<String>
+
+    init(
+        hudState: NotchHUDState,
+        geometry: NotchGeometry,
+        activeChannel: String,
+        isActive: Bool,
+        activeTitle: String,
+        wingLeftTop: String,
+        wingLeftBottom: String,
+        wingRightTopStatus: String,
+        wingRightTopTimer: String,
+        wingRightBottomDotChannel: String?,
+        wingRightBottomText: String,
+        haloAlpha: CGFloat,
+        activeCalls: [ActiveCall],
+        activeTurns: [ActiveTurn],
+        idleSummary: String,
+        idleChannel: String,
+        idleThreadId: String?,
+        idleEnvironmentId: String?,
+        defaultT3EnvironmentId: String?,
+        recentHistory: [HistoryCall],
+        profiles: [GeminiSavedProfile],
+        approvedEmails: [String: String],
+        activeProfileName: String?,
+        quotaByProfile: [String: GeminiProfileQuota],
+        quotaHeader: String,
+        isCheckingQuota: Bool,
+        isSwitchingAccount: Bool,
+        isLoggingInAccount: Bool = false,
+        canSwitch: Bool,
+        canRefreshQuota: Bool,
+        isPinned: Bool,
+        now: TimeInterval,
+        isAccessibilityTrusted: Bool = true,
+        t3Accounts: [T3ProviderAccount] = [],
+        codexQuotaByInstance: [String: CodexQuotaInfo] = [:],
+        activeT3InstanceIds: Set<String> = []
+    ) {
+        self.hudState = hudState
+        self.geometry = geometry
+        self.activeChannel = activeChannel
+        self.isActive = isActive
+        self.activeTitle = activeTitle
+        self.wingLeftTop = wingLeftTop
+        self.wingLeftBottom = wingLeftBottom
+        self.wingRightTopStatus = wingRightTopStatus
+        self.wingRightTopTimer = wingRightTopTimer
+        self.wingRightBottomDotChannel = wingRightBottomDotChannel
+        self.wingRightBottomText = wingRightBottomText
+        self.haloAlpha = haloAlpha
+        self.activeCalls = activeCalls
+        self.activeTurns = activeTurns
+        self.idleSummary = idleSummary
+        self.idleChannel = idleChannel
+        self.idleThreadId = idleThreadId
+        self.idleEnvironmentId = idleEnvironmentId
+        self.defaultT3EnvironmentId = defaultT3EnvironmentId
+        self.recentHistory = recentHistory
+        self.profiles = profiles
+        self.approvedEmails = approvedEmails
+        self.activeProfileName = activeProfileName
+        self.quotaByProfile = quotaByProfile
+        self.quotaHeader = quotaHeader
+        self.isCheckingQuota = isCheckingQuota
+        self.isSwitchingAccount = isSwitchingAccount
+        self.isLoggingInAccount = isLoggingInAccount
+        self.canSwitch = canSwitch
+        self.canRefreshQuota = canRefreshQuota
+        self.isPinned = isPinned
+        self.now = now
+        self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.t3Accounts = t3Accounts
+        self.codexQuotaByInstance = codexQuotaByInstance
+        self.activeT3InstanceIds = activeT3InstanceIds
+    }
 }
 
 final class NotchContentView: NSView {
@@ -745,10 +881,12 @@ final class NotchContentView: NSView {
     var onTogglePin: (() -> Void)?
     var onOpenThread: ((String?, String?) -> Void)?
     var onSelectProfile: ((String) -> Void)?
+    var onAddGeminiAccount: (() -> Void)?
     var onRefreshQuota: (() -> Void)?
     var onClearHistory: (() -> Void)?
     var onRevealStateFile: (() -> Void)?
     var onRequestAccessibility: (() -> Void)?
+    var onDismissAccessibility: (() -> Void)?
     var onQuit: (() -> Void)?
 
     static let topBleed: CGFloat = 2.0
@@ -1118,7 +1256,8 @@ final class NotchContentView: NSView {
     }
 
     func computeExpandedContentHeight(for snapshot: NotchRenderSnapshot) -> CGFloat {
-        var h: CGFloat = 8
+        var h: CGFloat = 8 // top pad below physical notch bar
+        // Section 1: live tasks (41pt 2-line cards + 5pt gap) or idle state (28pt + 5pt)
         h += 18
         let liveTasks = ChannelMonitorApp.buildExpandedLiveTasks(
             activeCalls: snapshot.activeCalls,
@@ -1132,17 +1271,45 @@ final class NotchContentView: NSView {
             h += CGFloat(activeRows) * 46 + 5
         }
 
+        // Section 2: recent channel stream
         h += 18
         let histCount = max(1, min(5, snapshot.recentHistory.count))
         h += CGFloat(histCount) * 20 + 8
+
+        // Divider 1 + Section 3: 2api accounts & quota bars
+        h += 9 + 24
+        let profCount = max(1, min(4, snapshot.profiles.count))
+        h += (snapshot.profiles.isEmpty ? 32 : CGFloat(profCount) * 45) + 4
+
+        // Divider + Section 4: T3 Code accounts & GPT quota (hidden when showT3AccountsPanel == false)
+        if Self.showT3AccountsPanel && !snapshot.t3Accounts.isEmpty {
+            h += 9 + 20
+            let codexAccounts = snapshot.t3Accounts.filter { $0.driver == "codex" }
+            let otherAccounts = snapshot.t3Accounts.filter { $0.driver != "codex" }
+            let codexCount = min(4, codexAccounts.count)
+            h += CGFloat(codexCount) * 40
+            let innerW = max(120, snapshot.geometry.expandedFrame.width - 36)
+            let chipRows = Self.layoutOtherAccountChipRows(
+                otherAccounts: otherAccounts,
+                activeIds: snapshot.activeT3InstanceIds,
+                innerW: innerW
+            )
+            if !chipRows.isEmpty {
+                h += CGFloat(chipRows.count) * 26 + 2
+            }
+            h += 4
+        }
 
         if !snapshot.isAccessibilityTrusted {
             h += 30
         }
 
+        // Divider 2 + Footer strip + balanced bottom padding
         h += 9 + 22 + 12
         return h
     }
+
+    static var showT3AccountsPanel: Bool = false
 
     static func compactIndicatorStyle(
         activeChannel: String,
@@ -1151,19 +1318,21 @@ final class NotchContentView: NSView {
         haloAlpha: CGFloat,
         colorProvider: (String) -> NSColor
     ) -> (color: NSColor, coreDiameter: CGFloat, haloAlpha: CGFloat) {
-        if !isActive && !hasBannerStatus && activeChannel == "idle" {
-            return (NSColor(white: 0.48, alpha: 0.78), 4.4, 0)
+        if (isActive || hasBannerStatus), activeChannel != "idle" {
+            return (
+                color: colorProvider(activeChannel),
+                coreDiameter: 5.4,
+                haloAlpha: isActive ? haloAlpha : 0
+            )
         }
-        return (colorProvider(activeChannel), 5.2, isActive ? haloAlpha : 0)
+        return (
+            color: NSColor(white: 0.48, alpha: 0.78),
+            coreDiameter: 4.4,
+            haloAlpha: 0
+        )
     }
 
-    func apply(
-        snapshot: NotchRenderSnapshot,
-        colorProvider: (String) -> NSColor,
-        formatClock: (Double) -> String,
-        formatDuration: (Int?) -> String,
-        truncateFn: (String, Int) -> String
-    ) {
+    func apply(snapshot: NotchRenderSnapshot, colorProvider: (String) -> NSColor, formatClock: (Double) -> String, formatDuration: (Int?) -> String, tierFormatter: (String?) -> String, prefixFormatter: (GeminiSavedProfile) -> String, truncateFn: (String, Int) -> String) {
         currentState = snapshot.hudState
         currentNotchHeight = max(24, snapshot.geometry.physicalNotchRect.height)
         currentNotchWidth = max(140, snapshot.geometry.physicalNotchRect.width)
@@ -1174,18 +1343,18 @@ final class NotchContentView: NSView {
             currentActiveWidth = snapshot.geometry.activeFrame.width
         }
 
-        if snapshot.hudState == .idle {
-            let style = Self.compactIndicatorStyle(
-                activeChannel: snapshot.activeChannel,
-                isActive: snapshot.isActive,
-                hasBannerStatus: !snapshot.wingRightTopStatus.isEmpty,
-                haloAlpha: snapshot.haloAlpha,
-                colorProvider: colorProvider
-            )
-            notchDot.dotColor = style.color
-            notchDot.coreDiameter = style.coreDiameter
-            notchDot.haloAlpha = style.haloAlpha
-        } else if snapshot.hudState == .active {
+        let compactDotStyle = Self.compactIndicatorStyle(
+            activeChannel: snapshot.activeChannel,
+            isActive: snapshot.isActive,
+            hasBannerStatus: !snapshot.wingRightTopStatus.isEmpty,
+            haloAlpha: snapshot.haloAlpha,
+            colorProvider: colorProvider
+        )
+        notchDot.dotColor = compactDotStyle.color
+        notchDot.coreDiameter = compactDotStyle.coreDiameter
+        notchDot.haloAlpha = compactDotStyle.haloAlpha
+
+        if snapshot.hudState == .active {
             let chColor = colorProvider(snapshot.activeChannel)
             activeWingDot.dotColor = chColor
             activeWingDot.coreDiameter = 5.4
@@ -1216,7 +1385,7 @@ final class NotchContentView: NSView {
                 ? NSColor(srgbRed: 0.75, green: 0.35, blue: 0.95, alpha: 0.18)
                 : NSColor(white: 1.0, alpha: 0.06)
 
-            let sig = expandedRenderSignature(for: snapshot)
+            let sig = expandedRenderSignature(for: snapshot, prefixFormatter: prefixFormatter)
             if sig != lastExpandedSignature {
                 lastExpandedSignature = sig
                 rebuildExpandedBody(
@@ -1224,6 +1393,8 @@ final class NotchContentView: NSView {
                     colorProvider: colorProvider,
                     formatClock: formatClock,
                     formatDuration: formatDuration,
+                    tierFormatter: tierFormatter,
+                    prefixFormatter: prefixFormatter,
                     truncateFn: truncateFn
                 )
             } else {
@@ -1241,7 +1412,7 @@ final class NotchContentView: NSView {
         layoutSubtreeIfNeeded()
     }
 
-    private func expandedRenderSignature(for s: NotchRenderSnapshot) -> String {
+    private func expandedRenderSignature(for s: NotchRenderSnapshot, prefixFormatter: (GeminiSavedProfile) -> String) -> String {
         let liveTasks = ChannelMonitorApp.buildExpandedLiveTasks(
             activeCalls: s.activeCalls,
             activeTurns: s.activeTurns,
@@ -1252,12 +1423,21 @@ final class NotchContentView: NSView {
             "\($0.id)|\($0.title)|\($0.subtitle)|\($0.trailing)|\($0.t3ThreadId ?? "")|\($0.t3EnvironmentId ?? "")"
         }.joined(separator: ";")
         let histSig = s.recentHistory.prefix(5).map { "\($0.channel)|\($0.finishedAt ?? 0)|\($0.detail)|\($0.status ?? "")" }.joined(separator: ";")
+        let profSig = s.profiles.prefix(4).map { p in
+            let q = s.quotaByProfile[p.name]
+            return "\(p.name)|\(prefixFormatter(p))|\(q?.currentPercent ?? -1)|\(q?.weeklyPercent ?? -1)|\(q?.errorMessage ?? "")|\(s.approvedEmails[p.name] ?? "")"
+        }.joined(separator: ";")
+        let t3Sig = Self.showT3AccountsPanel ? s.t3Accounts.map { acc in
+            let q = s.codexQuotaByInstance[acc.instanceId]
+            let isRun = s.activeT3InstanceIds.contains(acc.instanceId) ? "1" : "0"
+            return "\(acc.instanceId)|\(acc.driver)|\(acc.displayName)|\(acc.enabled)|\(acc.email ?? "")|\(acc.planType ?? "")|\(q?.summaryText ?? "")|\(q?.source ?? "")|\(isRun)"
+        }.joined(separator: ";") : ""
         return [
             "\(Int(s.geometry.expandedFrame.width))x\(Int(s.geometry.expandedFrame.height))",
             liveSig,
             liveTasks.isEmpty ? "\(s.idleChannel)|\(s.idleSummary)|\(s.idleThreadId ?? "")|\(s.idleEnvironmentId ?? "")" : "",
-            histSig,
-            "\(s.isPinned)|\(s.isAccessibilityTrusted)"
+            histSig, profSig, t3Sig,
+            "\(s.activeProfileName ?? "")|\(s.quotaHeader)|\(s.isCheckingQuota)|\(s.isSwitchingAccount)|\(s.isLoggingInAccount)|\(s.canSwitch)|\(s.canRefreshQuota)|\(s.isPinned)|\(s.isAccessibilityTrusted)"
         ].joined(separator: "||")
     }
 
@@ -1266,6 +1446,8 @@ final class NotchContentView: NSView {
         colorProvider: (String) -> NSColor,
         formatClock: (Double) -> String,
         formatDuration: (Int?) -> String,
+        tierFormatter: (String?) -> String,
+        prefixFormatter: (GeminiSavedProfile) -> String,
         truncateFn: (String, Int) -> String
     ) {
         liveHaloDots.removeAll()
@@ -1310,7 +1492,7 @@ final class NotchContentView: NSView {
         )
         let activeCount = liveTasks.count
         addSectionHeader(
-            activeCount > 0 ? "实时 Agent 并发任务（\(activeCount)）" : "实时通道状态",
+            activeCount > 0 ? "实时通道与 G 槽并行任务（\(activeCount)）" : "实时通道状态",
             rightText: activeCount > 0 ? "进行中" : "空闲"
         )
 
@@ -1406,6 +1588,287 @@ final class NotchContentView: NSView {
         }
         y += 8
 
+        addDivider()
+
+        // MARK: Section 2 — 2api Multi-Account Switch & 5h/Weekly Quota Bars
+        let headerRow = FlippedView(frame: NSRect(x: padX, y: y, width: innerW, height: 20))
+        let qTitle = NSTextField(labelWithString: snapshot.quotaHeader)
+        qTitle.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        qTitle.textColor = NSColor(white: 0.56, alpha: 1.0)
+        qTitle.lineBreakMode = .byTruncatingTail
+        qTitle.frame = NSRect(x: 0, y: 2.5, width: innerW - 114, height: 15)
+        headerRow.addSubview(qTitle)
+
+        let loginBtn = NonActivatingActionView(frame: NSRect(x: innerW - 106, y: 0, width: 50, height: 19))
+        loginBtn.cornerRadius = 6
+        loginBtn.normalBackground = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.18)
+        loginBtn.hoverBackground = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.30)
+        loginBtn.isEnabled = !snapshot.isLoggingInAccount && !snapshot.isSwitchingAccount
+        loginBtn.onClick = { [weak self] in self?.onAddGeminiAccount?() }
+        let lTxt = NSTextField(labelWithString: snapshot.isLoggingInAccount ? "登录中" : "+ 登录")
+        lTxt.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        lTxt.textColor = NSColor(white: 0.92, alpha: 1.0)
+        lTxt.alignment = .center
+        lTxt.frame = NSRect(x: 0, y: 2, width: 50, height: 15)
+        loginBtn.addSubview(lTxt)
+        headerRow.addSubview(loginBtn)
+
+        let refreshBtn = NonActivatingActionView(frame: NSRect(x: innerW - 52, y: 0, width: 52, height: 19))
+        refreshBtn.cornerRadius = 6
+        refreshBtn.normalBackground = NSColor(white: 1.0, alpha: 0.08)
+        refreshBtn.hoverBackground = NSColor(white: 1.0, alpha: 0.16)
+        refreshBtn.isEnabled = snapshot.canRefreshQuota
+        refreshBtn.onClick = { [weak self] in self?.onRefreshQuota?() }
+        let rTxt = NSTextField(labelWithString: snapshot.isCheckingQuota ? "刷新中" : "刷新额度")
+        rTxt.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        rTxt.textColor = NSColor(white: 0.86, alpha: 1.0)
+        rTxt.alignment = .center
+        rTxt.frame = NSRect(x: 0, y: 2, width: 52, height: 15)
+        refreshBtn.addSubview(rTxt)
+        headerRow.addSubview(refreshBtn)
+        contentStack.addSubview(headerRow)
+        y += 24
+
+        if snapshot.profiles.isEmpty {
+            let loginRow = NonActivatingActionView(frame: NSRect(x: padX, y: y, width: innerW, height: 28))
+            loginRow.cornerRadius = 8
+            loginRow.normalBackground = NSColor(white: 1.0, alpha: 0.05)
+            loginRow.hoverBackground = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.18)
+            loginRow.isEnabled = !snapshot.isLoggingInAccount
+            loginRow.onClick = { [weak self] in self?.onAddGeminiAccount?() }
+            let empty = NSTextField(labelWithString: snapshot.isLoggingInAccount ? "正在打开浏览器进行 Google 登录…" : "+ 登录 Gemini 账号（或先在 Antigravity 登录）")
+            empty.font = NSFont.systemFont(ofSize: 11.0, weight: .medium)
+            empty.textColor = NSColor(white: 0.78, alpha: 1.0)
+            empty.lineBreakMode = .byTruncatingTail
+            empty.frame = NSRect(x: 10, y: 6.5, width: innerW - 20, height: 15)
+            loginRow.addSubview(empty)
+            contentStack.addSubview(loginRow)
+            y += 32
+        } else {
+            for profile in snapshot.profiles.prefix(4) {
+                let isSelected = (profile.name == snapshot.activeProfileName)
+                let emailLower = (profile.email ?? "").lowercased()
+                let isLiveUnmanaged = (profile.name == "__antigravity_live__")
+                let isApproved = !isLiveUnmanaged && !emailLower.isEmpty && snapshot.approvedEmails[profile.name] == emailLower
+                let quota = snapshot.quotaByProfile[profile.name]
+
+                let rowBtn = NonActivatingActionView(frame: NSRect(x: padX, y: y, width: innerW, height: 40))
+                rowBtn.cornerRadius = 9
+                rowBtn.normalBackground = isSelected
+                    ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.16)
+                    : NSColor(white: 1.0, alpha: 0.045)
+                rowBtn.hoverBackground = isSelected
+                    ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.24)
+                    : NSColor(white: 1.0, alpha: 0.09)
+                rowBtn.isEnabled = isLiveUnmanaged ? !snapshot.isSwitchingAccount : ((profile.name != "default") && snapshot.canSwitch)
+                let pName = profile.name
+                rowBtn.onClick = { [weak self] in self?.onSelectProfile?(pName) }
+
+                let dotColor = quotaStatusColor(for: quota, isApproved: isApproved)
+                let dot = DotView(frame: NSRect(x: 10, y: 9.5, width: 9, height: 9))
+                dot.dotColor = dotColor
+                dot.coreDiameter = 6.0
+                rowBtn.addSubview(dot)
+
+                let prefix = prefixFormatter(profile)
+                let tier = tierFormatter(quota?.tier ?? profile.tier)
+                let activeMark = isSelected ? "✓ " : ""
+                let nameLbl = NSTextField(labelWithString: "\(activeMark)\(prefix) [\(tier)]")
+                nameLbl.font = NSFont.systemFont(ofSize: 11.5, weight: isSelected ? .semibold : .medium)
+                nameLbl.textColor = isSelected ? NSColor.white : NSColor(white: 0.88, alpha: 1.0)
+                nameLbl.lineBreakMode = .byTruncatingTail
+                nameLbl.frame = NSRect(x: 24, y: 6, width: innerW - 164, height: 15)
+                rowBtn.addSubview(nameLbl)
+
+                let rightSummary: String
+                if isLiveUnmanaged {
+                    rightSummary = "Antigravity · 点击纳管"
+                } else if !isApproved {
+                    rightSummary = "未确认 · 点击审批"
+                } else if let q = quota {
+                    if let err = q.errorMessage, !err.isEmpty {
+                        rightSummary = "失败: \(truncateFn(err, 8))"
+                    } else {
+                        let cStr = q.currentPercent.map { "5h \($0)%" } ?? "5h --"
+                        let wStr = q.weeklyPercent.map { "周 \($0)%" } ?? "周 --"
+                        let rStr = (q.currentPercent ?? 100) < 100 ? (q.currentResetLocal.map { " · \($0)" } ?? "") : ""
+                        rightSummary = "\(cStr)\(rStr) / \(wStr)"
+                    }
+                } else {
+                    rightSummary = snapshot.isCheckingQuota ? "查询中…" : "待查询"
+                }
+
+                let metaLbl = NSTextField(labelWithString: rightSummary)
+                metaLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .regular)
+                metaLbl.textColor = NSColor(white: 0.65, alpha: 1.0)
+                metaLbl.alignment = .right
+                metaLbl.lineBreakMode = .byTruncatingTail
+                metaLbl.frame = NSRect(x: innerW - 140, y: 6.5, width: 130, height: 14)
+                rowBtn.addSubview(metaLbl)
+
+                // Dual sleek 4pt progress bars: 5h (left) + weekly (right)
+                let barY: CGFloat = 27
+                let barGap: CGFloat = 8
+                let totalBarW = innerW - 34
+                let barW = (totalBarW - barGap) / 2.0
+
+                let bar5h = ProgressBarView(frame: NSRect(x: 24, y: barY, width: barW, height: 4))
+                bar5h.progress = CGFloat(quota?.currentPercent ?? 0) / 100.0
+                bar5h.fillColor = dotColor
+                rowBtn.addSubview(bar5h)
+
+                let barWeek = ProgressBarView(frame: NSRect(x: 24 + barW + barGap, y: barY, width: barW, height: 4))
+                barWeek.progress = CGFloat(quota?.weeklyPercent ?? 0) / 100.0
+                barWeek.fillColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85)
+                rowBtn.addSubview(barWeek)
+
+                contentStack.addSubview(rowBtn)
+                y += 45
+            }
+        }
+        y += 4
+
+        if Self.showT3AccountsPanel && !snapshot.t3Accounts.isEmpty {
+            addDivider()
+            let codexAccounts = snapshot.t3Accounts.filter { $0.driver == "codex" }
+            let otherAccounts = snapshot.t3Accounts.filter { $0.driver != "codex" }
+            let hasOnline = codexAccounts.contains { snapshot.codexQuotaByInstance[$0.instanceId]?.source == "online" }
+            let rightTag = codexAccounts.isEmpty ? nil : (hasOnline ? "实时" : "本地快照")
+            addSectionHeader("T3 Code 账号", rightText: rightTag)
+            y += 2
+
+            for acc in codexAccounts.prefix(4) {
+                let card = FlippedView(frame: NSRect(x: padX, y: y, width: innerW, height: 36))
+                card.wantsLayer = true
+                card.layer?.cornerRadius = 7
+                card.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.045).cgColor
+
+                let quota = snapshot.codexQuotaByInstance[acc.instanceId]
+                let minRem: Int? = {
+                    let vals = [quota?.primary?.remainingPercent, quota?.secondary?.remainingPercent].compactMap { $0 }
+                    return vals.min()
+                }()
+                let dotColor: NSColor = {
+                    if !acc.enabled { return NSColor(white: 0.42, alpha: 1.0) }
+                    if let r = minRem {
+                        if r < 10 { return NSColor(srgbRed: 1.0, green: 0.32, blue: 0.30, alpha: 1.0) }
+                        if r < 30 { return NSColor(srgbRed: 1.0, green: 0.72, blue: 0.20, alpha: 1.0) }
+                        return NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+                    }
+                    return acc.hasCredentials
+                        ? NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 0.85)
+                        : NSColor(white: 0.48, alpha: 1.0)
+                }()
+
+                let dot = DotView(frame: NSRect(x: 8, y: 7, width: 10, height: 10))
+                let isCodexActive = snapshot.activeT3InstanceIds.contains(acc.instanceId)
+                dot.dotColor = dotColor
+                dot.coreDiameter = 5.5
+                dot.haloAlpha = isCodexActive ? snapshot.haloAlpha : 0
+                card.addSubview(dot)
+                if isCodexActive {
+                    liveHaloDots.append(dot)
+                }
+
+                let planTag = (quota?.planType ?? acc.planType).map { $0.isEmpty ? "" : " [\($0)]" } ?? ""
+                let nameText = "\(acc.displayName)\(planTag)"
+                let summary = quota?.summaryText ?? (acc.hasCredentials ? "已登录" : "未登录")
+
+                let rightLbl = NSTextField(labelWithString: summary)
+                rightLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+                rightLbl.textColor = (minRem != nil) ? dotColor : NSColor(white: 0.62, alpha: 1.0)
+                rightLbl.alignment = .right
+                rightLbl.sizeToFit()
+                let rightW = min(132, max(44, rightLbl.frame.width + 2))
+                rightLbl.frame = NSRect(x: innerW - 8 - rightW, y: 4.5, width: rightW, height: 15)
+                card.addSubview(rightLbl)
+
+                let nameLbl = NSTextField(labelWithString: nameText)
+                nameLbl.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+                nameLbl.textColor = NSColor(white: 0.92, alpha: 1.0)
+                nameLbl.lineBreakMode = .byTruncatingTail
+                nameLbl.frame = NSRect(x: 22, y: 4.5, width: max(40, innerW - 34 - rightW), height: 15)
+                card.addSubview(nameLbl)
+
+                let subText = acc.email ?? (acc.hasCredentials ? "Codex CLI" : "未检测到 auth.json")
+                let subLbl = NSTextField(labelWithString: subText)
+                subLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
+                subLbl.textColor = NSColor(white: 0.56, alpha: 1.0)
+                subLbl.lineBreakMode = .byTruncatingTail
+                let barW: CGFloat = 78
+                subLbl.frame = NSRect(x: 22, y: 20, width: max(40, innerW - 34 - barW), height: 13)
+                card.addSubview(subLbl)
+
+                let barTrack = NSView(frame: NSRect(x: innerW - 8 - barW, y: 24.5, width: barW, height: 4.5))
+                barTrack.wantsLayer = true
+                barTrack.layer?.cornerRadius = 2.25
+                barTrack.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+                let fillPct = CGFloat(minRem ?? (acc.hasCredentials ? 100 : 0)) / 100.0
+                if fillPct > 0 {
+                    let fill = NSView(frame: NSRect(x: 0, y: 0, width: max(3, barW * fillPct), height: 4.5))
+                    fill.wantsLayer = true
+                    fill.layer?.cornerRadius = 2.25
+                    fill.layer?.backgroundColor = dotColor.withAlphaComponent(minRem != nil ? 0.95 : 0.45).cgColor
+                    barTrack.addSubview(fill)
+                }
+                card.addSubview(barTrack)
+
+                contentStack.addSubview(card)
+                y += 40
+            }
+
+            let chipRows = Self.layoutOtherAccountChipRows(
+                otherAccounts: otherAccounts,
+                activeIds: snapshot.activeT3InstanceIds,
+                innerW: innerW
+            )
+            if !chipRows.isEmpty {
+                for row in chipRows {
+                    let chipRow = FlippedView(frame: NSRect(x: padX, y: y, width: innerW, height: 24))
+                    var cx: CGFloat = 0
+                    for item in row {
+                        let acc = item.account
+                        let chipW = min(innerW - cx, item.width)
+                        if chipW < 42 { break }
+
+                        let chip = FlippedView(frame: NSRect(x: cx, y: 1, width: chipW, height: 22))
+                        chip.wantsLayer = true
+                        chip.layer?.cornerRadius = 6
+                        chip.layer?.backgroundColor = NSColor(
+                            white: 1.0,
+                            alpha: item.isRunning ? 0.085 : 0.045
+                        ).cgColor
+
+                        let dot = DotView(frame: NSRect(x: 7, y: 7, width: 8, height: 8))
+                        dot.dotColor = item.isRunning
+                            ? NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+                            : (acc.hasCredentials
+                                ? NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 0.82)
+                                : NSColor(white: 0.46, alpha: 1.0))
+                        dot.coreDiameter = 4.6
+                        dot.haloAlpha = item.isRunning ? snapshot.haloAlpha : 0
+                        chip.addSubview(dot)
+                        if item.isRunning {
+                            liveHaloDots.append(dot)
+                        }
+
+                        let lbl = NSTextField(labelWithString: item.title)
+                        lbl.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+                        lbl.textColor = item.isRunning ? NSColor.white : NSColor(white: 0.78, alpha: 1.0)
+                        lbl.lineBreakMode = .byTruncatingTail
+                        lbl.frame = NSRect(x: 18, y: 4, width: max(20, chipW - 22), height: 14)
+                        chip.addSubview(lbl)
+
+                        chipRow.addSubview(chip)
+                        cx += chipW + 6
+                    }
+                    contentStack.addSubview(chipRow)
+                    y += 26
+                }
+                y += 2
+            }
+            y += 4
+        }
 
         if !snapshot.isAccessibilityTrusted {
             let axCard = NonActivatingActionView(frame: NSRect(x: padX, y: y, width: innerW, height: 24))
@@ -1421,12 +1884,25 @@ final class NotchContentView: NSView {
             dot.coreDiameter = 5.5
             axCard.addSubview(dot)
 
-            let lbl = NSTextField(labelWithString: "未开启「辅助功能」：点此授权通用菜单避让（已勾过请取消重勾）")
+            let lbl = NSTextField(labelWithString: "未开启「辅助功能」：点此修复并授权菜单避让")
             lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
             lbl.textColor = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.56, alpha: 1.0)
             lbl.lineBreakMode = .byTruncatingTail
-            lbl.frame = NSRect(x: 22, y: 4.5, width: innerW - 30, height: 15)
+            lbl.frame = NSRect(x: 22, y: 4.5, width: innerW - 70, height: 15)
             axCard.addSubview(lbl)
+
+            let dismissBtn = NonActivatingActionView(frame: NSRect(x: innerW - 44, y: 3, width: 40, height: 18))
+            dismissBtn.cornerRadius = 5
+            dismissBtn.normalBackground = NSColor(white: 1.0, alpha: 0.06)
+            dismissBtn.hoverBackground = NSColor(white: 1.0, alpha: 0.16)
+            dismissBtn.onClick = { [weak self] in self?.onDismissAccessibility?() }
+            let dLbl = NSTextField(labelWithString: "隐藏")
+            dLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+            dLbl.textColor = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.56, alpha: 0.9)
+            dLbl.alignment = .center
+            dLbl.frame = NSRect(x: 0, y: 2, width: 40, height: 14)
+            dismissBtn.addSubview(dLbl)
+            axCard.addSubview(dismissBtn)
 
             contentStack.addSubview(axCard)
             y += 30
@@ -1437,7 +1913,7 @@ final class NotchContentView: NSView {
         // MARK: Footer Compact Action Strip + 4-Channel Legend
         let footer = FlippedView(frame: NSRect(x: padX, y: y, width: innerW, height: 22))
         var lx: CGFloat = 0
-        for (ch, name) in [("gemini_app", "后台"), ("2api", "2api"), ("t3_delegate", "派发"), ("t3_main", "T3")] {
+        for (ch, name) in [("gemini_app", "G槽"), ("2api", "2api"), ("t3_delegate", "派发"), ("t3_main", "T3")] {
             let d = DotView(frame: NSRect(x: lx, y: 7, width: 8, height: 8))
             d.dotColor = colorProvider(ch)
             d.coreDiameter = 5.0
@@ -1537,6 +2013,14 @@ final class NotchContentView: NSView {
         return y + 46
     }
 
+    private func quotaStatusColor(for quota: GeminiProfileQuota?, isApproved: Bool) -> NSColor {
+        guard isApproved else { return NSColor(white: 0.45, alpha: 1.0) }
+        if let err = quota?.errorMessage, !err.isEmpty { return .systemRed }
+        guard let cur = quota?.currentPercent else { return NSColor(white: 0.48, alpha: 1.0) }
+        if cur <= 6 { return .systemRed }
+        if cur <= 25 { return .systemOrange }
+        return NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+    }
 }
 
 // MARK: - Main Application Delegate
@@ -1555,12 +2039,16 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var dirFD: Int32 = -1
     private var dirSource: DispatchSourceFileSystemObject?
+    private var tasksDirFD: Int32 = -1
+    private var tasksDirSource: DispatchSourceFileSystemObject?
     private var t3UserdataDirFD: Int32 = -1
     private var t3UserdataDirSource: DispatchSourceFileSystemObject?
     private let t3SyncQueue = DispatchQueue(label: "com.agent-workflow.notch-hud.t3-sync", qos: .utility)
     private var isSyncingT3: Bool = false
     private var needsAnotherT3Sync: Bool = false
     private var cachedT3Snapshot: T3SyncSnapshot = .empty
+    private var onlineCodexQuotaByInstance: [String: CodexQuotaInfo] = [:]
+    private var isRefreshingCodexQuota: Bool = false
     private var refreshTimer: Timer?
     private var notchProbeTimer: Timer?
     private var animTimer: Timer?
@@ -1574,7 +2062,11 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var notchAnimTopMaxY: CGFloat = 0
     private var notchAnimInvalidateShadow: Bool = false
     private var currentState: MonitorState?
+    private var cachedTerminalTaskMtimes: [String: TimeInterval] = [:]
     private var cachedT3EnvironmentId: String?
+    private var garCallerCache: [String: (threadId: String, environmentId: String)] = [:]
+    private var garCallerAttempts: [String: Int] = [:]
+    private var garCallerInFlight: Set<String> = []
     private let notchProbeQueue = DispatchQueue(label: "com.agent-workflow.notch-hud.notch-probe", qos: .utility)
     private var isNotchOccupiedByOtherApp: Bool = false
     private var isProbingNotchOccupation: Bool = false
@@ -1587,16 +2079,35 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var heldChannel: String?
     private var heldTitle: String?
     private var dwellWorkItem: DispatchWorkItem?
+    private var bannerUntil: TimeInterval = 0
+    private var bannerChannel: String = "2api"
+    private var bannerTitle: String = ""
+    private var isSwitchingAccount: Bool = false
+    private var isLoggingInAccount: Bool = false
+    private var isCheckingQuota: Bool = false
+    private var quotaLastFetchedAt: Double?
+    private var quotaByProfile: [String: GeminiProfileQuota] = [:]
+    private weak var openMenuQuotaHeaderItem: NSMenuItem?
+    private weak var openMenuQuotaActionItem: NSMenuItem?
+    private var openMenuProfileItems: [String: NSMenuItem] = [:]
 
     private let homeDir: URL
     private let stateDir: URL
     private let stateFile: URL
+    private let geminiTasksDir: URL
     private let t3UserdataDir: URL
     private let localT3EnvIdFile: URL
+    private let bundledTrackerScript: URL
+    private let geminiProfilesDir: URL
+    private let geminiLiveMcpAuthFile: URL
+    private let geminiSwitchBin: URL
+    private let geminiAppBin: URL
+    private let quotaCacheLifetime: TimeInterval = 180 // Checked only when expanded HUD / menu opens.
     private let idleFadeSeconds: TimeInterval = 60
     private let minActiveDwellSeconds: TimeInterval = 0.45
     private let breathAlphas: [CGFloat] = [0.14, 0.22, 0.32, 0.42, 0.48, 0.42, 0.32, 0.22]
 
+    // Strictly 4 real channels (no residual pi channel)
     private let priorityMap: [String: Int] = [
         "gemini_app": 40,
         "2api": 30,
@@ -1612,18 +2123,36 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .appendingPathComponent("state", isDirectory: true)
             .appendingPathComponent("ai-channel-monitor", isDirectory: true)
         self.stateFile = stateDir.appendingPathComponent("state.json")
+        self.geminiTasksDir = home
+            .appendingPathComponent(".local", isDirectory: true)
+            .appendingPathComponent("state", isDirectory: true)
+            .appendingPathComponent("gemini-app-run", isDirectory: true)
+            .appendingPathComponent("tasks", isDirectory: true)
+        self.geminiProfilesDir = home.appendingPathComponent(".gemini-accounts", isDirectory: true)
+        self.geminiLiveMcpAuthFile = home
+            .appendingPathComponent(".gemini-app2api-mcp", isDirectory: true)
+            .appendingPathComponent("auth.json")
         self.t3UserdataDir = home
             .appendingPathComponent(".t3", isDirectory: true)
             .appendingPathComponent("userdata", isDirectory: true)
         self.localT3EnvIdFile = t3UserdataDir.appendingPathComponent("environment-id")
+        let localBin = Bundle.main.resourceURL!
+        let binFallback = home.appendingPathComponent(".local", isDirectory: true).appendingPathComponent("bin", isDirectory: true)
+        let fm = FileManager.default
+        let bundledSwitch = localBin.appendingPathComponent("gemini-switch")
+        self.geminiSwitchBin = fm.isExecutableFile(atPath: bundledSwitch.path) ? bundledSwitch : binFallback.appendingPathComponent("gemini-switch")
+        let bundledGeminiApp = localBin.appendingPathComponent("gemini-app")
+        self.geminiAppBin = fm.isExecutableFile(atPath: bundledGeminiApp.path) ? bundledGeminiApp : binFallback.appendingPathComponent("gemini-app")
+        self.bundledTrackerScript = localBin.appendingPathComponent("channel_tracker.py")
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
 
+        // Prepare fallback NSStatusItem (auto-hidden when Notch mode is active)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.autosaveName = "AIChannelHUDStatusItem"
+        statusItem.autosaveName = "AIChannelMonitorStatusItem"
         if let btn = statusItem.button {
             btn.imagePosition = .imageOnly
             btn.title = ""
@@ -1641,6 +2170,10 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeNotchOccupationAsync()
         triggerT3SyncAsync()
         reloadStateAndUpdateUI()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.promptAccessibilityIfNeededOnce()
+        }
 
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.reconcileDisplayMode()
@@ -1665,10 +2198,12 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTimer?.invalidate()
         notchProbeTimer?.invalidate()
         dirSource?.cancel()
-        t3UserdataDirSource?.cancel()
+        tasksDirSource?.cancel()
         if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
         if let k = globalKeyMonitor { NSEvent.removeMonitor(k) }
     }
+
+    // MARK: - Notch HUD Setup & Display Mode Reconciliation
 
     private func setupNotchHUD() {
         let panel = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 185, height: 38))
@@ -1701,6 +2236,15 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.onOpenThread = { [weak self] threadId, envId in
             self?.openT3Thread(threadId: threadId, environmentId: envId)
         }
+        view.onSelectProfile = { [weak self] name in
+            self?.switchGeminiProfileByName(name)
+        }
+        view.onAddGeminiAccount = { [weak self] in
+            self?.addGeminiAccount()
+        }
+        view.onRefreshQuota = { [weak self] in
+            self?.refreshAllGeminiQuotas()
+        }
         view.onClearHistory = { [weak self] in
             self?.clearHistory()
         }
@@ -1710,12 +2254,19 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.onRequestAccessibility = { [weak self] in
             self?.requestAccessibilityPermission()
         }
+        view.onDismissAccessibility = { [weak self] in
+            UserDefaults.standard.set(true, forKey: "AXBannerDismissed")
+            self?.reloadStateAndUpdateUI()
+        }
         view.onQuit = { [weak self] in
             self?.quitApp()
         }
 
         notchSM.onStateChange = { [weak self] prev, next in
             guard let self = self else { return }
+            if next == .expanded && prev != .expanded {
+                self.onNotchExpanded(now: Date().timeIntervalSince1970)
+            }
             if !self.isReloadingUI {
                 self.reloadStateAndUpdateUI(animateNotchFrame: (prev == .expanded || next == .expanded))
             }
@@ -1834,6 +2385,16 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showNotchContextMenu(event: NSEvent) {
         guard let view = notchView else { return }
         let m = NSMenu()
+        let addAcc = NSMenuItem(title: isLoggingInAccount ? "正在登录 Gemini 账号…" : "添加 / 登录 Gemini 账号…", action: #selector(addGeminiAccount), keyEquivalent: "")
+        addAcc.target = self
+        addAcc.isEnabled = !isLoggingInAccount && !isSwitchingAccount
+        m.addItem(addAcc)
+
+        let refresh = NSMenuItem(title: isCheckingQuota ? "正在刷新额度…" : "刷新额度", action: #selector(refreshAllGeminiQuotas), keyEquivalent: "")
+        refresh.target = self
+        refresh.isEnabled = !isCheckingQuota && !isSwitchingAccount
+        m.addItem(refresh)
+
         let clear = NSMenuItem(title: "清空历史记录", action: #selector(clearHistory), keyEquivalent: "")
         clear.target = self
         m.addItem(clear)
@@ -1930,6 +2491,9 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func startWatchingDirectories() {
         startWatchingDirectory(at: stateDir, fd: &dirFD, source: &dirSource)
+        if FileManager.default.fileExists(atPath: geminiTasksDir.path) {
+            startWatchingDirectory(at: geminiTasksDir, fd: &tasksDirFD, source: &tasksDirSource)
+        }
         if FileManager.default.fileExists(atPath: t3UserdataDir.path) {
             startWatchingDirectory(at: t3UserdataDir, fd: &t3UserdataDirFD, source: &t3UserdataDirSource) { [weak self] in
                 self?.triggerT3SyncAsync()
@@ -2108,6 +2672,12 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return String(s.prefix(maxLen - 1)) + "…"
     }
 
+    private func isPidAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
     private func resolvedT3EnvironmentId() -> String? {
         if let cached = cachedT3EnvironmentId, !cached.isEmpty {
             return cached
@@ -2144,6 +2714,48 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(url)
         if let t3App = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.t3tools.t3code" }) {
             t3App.activate(options: [.activateIgnoringOtherApps])
+        }
+    }
+
+    private func resolveGarCallerAsync(garKey: String, taskFileURL: URL) {
+        guard FileManager.default.isReadableFile(atPath: bundledTrackerScript.path) else { return }
+        garCallerInFlight.insert(garKey)
+        let attempts = (garCallerAttempts[garKey] ?? 0) + 1
+        garCallerAttempts[garKey] = attempts
+        let scriptPath = bundledTrackerScript.path
+        let taskPath = taskFileURL.path
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [scriptPath, "--resolve-gar-task", taskPath]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            var resolvedTid = ""
+            var resolvedEnv = ""
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0,
+                   let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    resolvedTid = (dict["threadId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    resolvedEnv = (dict["environmentId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            } catch {
+                // ignore subprocess errors cleanly
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.garCallerInFlight.remove(garKey)
+                if !resolvedTid.isEmpty {
+                    let finalEnv = resolvedEnv.isEmpty ? (self.resolvedT3EnvironmentId() ?? "") : resolvedEnv
+                    self.garCallerCache[garKey] = (threadId: resolvedTid, environmentId: finalEnv)
+                    self.reloadStateAndUpdateUI()
+                }
+            }
         }
     }
 
@@ -2373,6 +2985,20 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func requestAccessibilityPermission() {
+        UserDefaults.standard.set(false, forKey: "AXBannerDismissed")
+        if AXIsProcessTrusted() {
+            lastAXTrusted = true
+            reloadStateAndUpdateUI()
+            return
+        }
+        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+            // Clear stale TCC entry (e.g. after ad-hoc rebuild) so toggling ON binds this exact build cleanly.
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            proc.arguments = ["reset", "Accessibility", bundleId]
+            try? proc.run()
+            proc.waitUntilExit()
+        }
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         if !AXIsProcessTrustedWithOptions(opts) {
             if !notchSM.isPinned && notchSM.state == .expanded {
@@ -2384,8 +3010,122 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func activeGeminiAppRunCalls(now: TimeInterval) -> [ActiveCall] {
+        let fm = FileManager.default
+        if tasksDirSource == nil, fm.fileExists(atPath: geminiTasksDir.path) {
+            startWatchingDirectory(at: geminiTasksDir, fd: &tasksDirFD, source: &tasksDirSource)
+        }
+        guard let urls = try? fm.contentsOfDirectory(
+            at: geminiTasksDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let activeStatuses: Set<String> = ["running", "queued", "starting", "dispatching"]
+        var calls: [ActiveCall] = []
+
+        for url in urls where url.pathExtension == "json" {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+            if (now - mtime) > 10800 {
+                continue
+            }
+            let key = url.lastPathComponent
+            if cachedTerminalTaskMtimes[key] == mtime {
+                continue
+            }
+            guard let task = decodeJSON(GeminiAppRunTask.self, at: url) else {
+                continue
+            }
+            let status = (task.status ?? "").lowercased()
+            guard activeStatuses.contains(status) else {
+                cachedTerminalTaskMtimes[key] = mtime
+                continue
+            }
+            guard let pid = task.pid, isPidAlive(pid) else {
+                continue
+            }
+
+            let detail = Self.cleanGeminiTaskDetail(task)
+            let proj = Self.compactProjectTitle(task.project_name ?? "")
+            let fullName = (status == "queued") ? "G槽 (排队)" : "G槽 (运行)"
+            let startedAt = task.started_ts ?? task.queued_at ?? mtime
+            let garKey = "gar:\(task.task_id ?? key)"
+            let cachedCaller = garCallerCache[garKey]
+            if cachedCaller == nil && !garCallerInFlight.contains(garKey) && (garCallerAttempts[garKey] ?? 0) < 3 {
+                resolveGarCallerAsync(garKey: garKey, taskFileURL: url)
+            }
+            let effEnv = (cachedCaller?.environmentId.isEmpty == false)
+                ? cachedCaller?.environmentId
+                : resolvedT3EnvironmentId()
+            calls.append(ActiveCall(
+                id: garKey,
+                conversationId: nil,
+                channel: "gemini_app",
+                label: "G槽",
+                fullName: fullName,
+                detail: detail,
+                projectName: proj.isEmpty ? nil : proj,
+                userTopic: nil,
+                toolName: "gemini-app-run",
+                t3ThreadId: cachedCaller?.threadId,
+                t3EnvironmentId: effEnv,
+                startedAt: startedAt
+            ))
+        }
+
+        return calls
+    }
+
+    static func cleanGeminiTaskDetail(_ task: GeminiAppRunTask) -> String {
+        func stripBoilerplate(_ s: String) -> String {
+            var out = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            out = out.replacingOccurrences(of: #"^\[G槽\]\s*"#, with: "", options: .regularExpression)
+            out = out.replacingOccurrences(of: #"^(?:任务书|任务|追问修正|追问)\s*[:：]\s*"#, with: "", options: .regularExpression)
+            return out.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let proj = (task.project_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleRaw = (task.task_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let convRaw = (task.conv_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var body = stripBoilerplate(titleRaw)
+        if body.isEmpty && !convRaw.isEmpty {
+            var c = stripBoilerplate(convRaw)
+            if !proj.isEmpty, c.hasPrefix(proj) {
+                let afterProj = String(c.dropFirst(proj.count))
+                    .replacingOccurrences(of: #"^\s*[·•:\-—]+\s*"#, with: "", options: .regularExpression)
+                c = stripBoilerplate(afterProj)
+            }
+            body = c
+        }
+
+        if !proj.isEmpty && !body.isEmpty {
+            if body.hasPrefix(proj) {
+                return body
+            }
+            return "\(proj) · \(body)"
+        }
+        if !body.isEmpty { return body }
+        if !proj.isEmpty { return proj }
+        return "后台任务"
+    }
+
     private func mergedActiveCalls(from state: MonitorState?, now: TimeInterval) -> [ActiveCall] {
-        return validActiveCalls(from: state, now: now)
+        var calls = validActiveCalls(from: state, now: now)
+        let garCalls = activeGeminiAppRunCalls(now: now)
+        if !garCalls.isEmpty {
+            calls.removeAll { $0.channel == "gemini_app" && $0.toolName == "run_command" && $0.detail == "run" }
+            calls.append(contentsOf: garCalls)
+            calls.sort { lhs, rhs in
+                let lp = priorityMap[lhs.channel] ?? 0
+                let rp = priorityMap[rhs.channel] ?? 0
+                if lp != rp { return lp > rp }
+                return lhs.startedAt > rhs.startedAt
+            }
+        }
+        return calls
     }
 
     static func formatWingTimer(_ elapsedSeconds: Int) -> String {
@@ -2406,7 +3146,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     static func channelShortLabel(_ channel: String) -> String {
         switch channel {
-        case "gemini_app": return "后台"
+        case "gemini_app": return "G槽"
         case "2api": return "2api"
         case "t3_delegate": return "派发"
         case "t3_main": return "T3"
@@ -2708,7 +3448,12 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         secondaryChannel: String?,
         secondaryText: String,
         statusOverride: String?,
-        elapsedSeconds: Int?
+        elapsedSeconds: Int?,
+        activeProfileName: String?,
+        profiles: [GeminiSavedProfile],
+        quotaByProfile: [String: GeminiProfileQuota],
+        recentHistory: [HistoryCall],
+        now: TimeInterval
     ) -> (topStatus: String, topTimer: String, bottomDotChannel: String?, bottomText: String) {
         let topStatus: String
         if distinctCount > 1 {
@@ -2721,7 +3466,15 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let topTimer = elapsedSeconds.map(formatWingTimer) ?? ""
 
         if distinctCount > 1, let secCh = secondaryChannel {
-            let secTag = secCh == "gemini_app" ? "后台" : channelShortLabel(secCh)
+            let secTag: String
+            if secCh == "gemini_app" {
+                secTag = "G"
+            } else if secCh == "t3_main" {
+                let head = secondaryText.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+                secTag = head.isEmpty ? channelShortLabel(secCh) : conciseLeftWingTop(channel: secCh, label: head)
+            } else {
+                secTag = channelShortLabel(secCh)
+            }
             let bottom = topTimer.isEmpty ? secondaryText : "\(secTag)·\(topTimer)"
             return (topStatus, topTimer, secCh, bottom)
         }
@@ -2729,7 +3482,25 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (topStatus, topTimer, nil, topTimer.isEmpty ? (topStatus.isEmpty ? "运行" : topStatus) : topTimer)
     }
 
-    // MARK: - T3 Code Local SQLite Sync (Read-Only, Zero Credentials)
+
+    // MARK: - T3 Code Full-Engine SQLite Sync & Accounts / GPT Quota
+
+    static func decodeJWTPayload(_ jwt: String) -> [String: Any]? {
+        let segments = jwt.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count >= 2 else { return nil }
+        var b64 = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
 
     static func parseISO8601Timestamp(_ raw: String?) -> Double? {
         guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
@@ -2742,6 +3513,16 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
+    static func expandTildePath(_ raw: String, homeDir: URL) -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "~" { return homeDir }
+        if trimmed.hasPrefix("~/") {
+            let sub = String(trimmed.dropFirst(2))
+            return homeDir.appendingPathComponent(sub)
+        }
+        return URL(fileURLWithPath: trimmed)
+    }
+
     static func loadT3ProviderAccounts(homeDir: URL) -> [T3ProviderAccount] {
         let settingsFile = homeDir
             .appendingPathComponent(".t3", isDirectory: true)
@@ -2752,6 +3533,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let instances = root["providerInstances"] as? [String: [String: Any]] else {
             return []
         }
+
         var list: [T3ProviderAccount] = []
         for (instanceId, info) in instances {
             let driver = (info["driver"] as? String) ?? ""
@@ -2766,20 +3548,218 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }()
             let displayName = rawName.isEmpty ? defaultName : rawName
-            list.append(T3ProviderAccount(
-                instanceId: instanceId,
-                driver: driver,
-                displayName: displayName,
-                enabled: enabled,
-                email: nil,
-                planType: nil,
-                accountId: nil,
-                accessToken: nil,
-                codexHomePath: nil,
-                hasCredentials: enabled
-            ))
+            let config = info["config"] as? [String: Any]
+
+            if driver == "codex" {
+                let rawShadow = (config?["shadowHomePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let codexHome = (rawShadow != nil && !rawShadow!.isEmpty)
+                    ? expandTildePath(rawShadow!, homeDir: homeDir)
+                    : homeDir.appendingPathComponent(".codex", isDirectory: true)
+                let authFile = codexHome.appendingPathComponent("auth.json")
+                var email: String? = nil
+                var planType: String? = nil
+                var accountId: String? = nil
+                var accessToken: String? = nil
+                var hasCreds = false
+                if let authData = try? Data(contentsOf: authFile),
+                   let authObj = try? JSONSerialization.jsonObject(with: authData) as? [String: Any],
+                   let tokens = authObj["tokens"] as? [String: Any] {
+                    accessToken = tokens["access_token"] as? String
+                    accountId = tokens["account_id"] as? String
+                    if let idToken = tokens["id_token"] as? String,
+                       let payload = decodeJWTPayload(idToken) {
+                        if let em = payload["email"] as? String, !em.isEmpty {
+                            email = em
+                        }
+                        if let authClaim = payload["https://api.openai.com/auth"] as? [String: Any] {
+                            if let pt = authClaim["chatgpt_plan_type"] as? String, !pt.isEmpty {
+                                planType = pt
+                            }
+                            if accountId == nil, let aid = authClaim["chatgpt_account_id"] as? String, !aid.isEmpty {
+                                accountId = aid
+                            }
+                        }
+                    }
+                    hasCreds = (accessToken != nil && !accessToken!.isEmpty) || (email != nil)
+                }
+                list.append(T3ProviderAccount(
+                    instanceId: instanceId,
+                    driver: driver,
+                    displayName: displayName,
+                    enabled: enabled,
+                    email: email,
+                    planType: planType,
+                    accountId: accountId,
+                    accessToken: accessToken,
+                    codexHomePath: codexHome.path,
+                    hasCredentials: hasCreds
+                ))
+            } else if driver == "claudeAgent" {
+                let claudeJson = homeDir.appendingPathComponent(".claude.json")
+                let hasCreds = FileManager.default.fileExists(atPath: claudeJson.path)
+                list.append(T3ProviderAccount(
+                    instanceId: instanceId,
+                    driver: driver,
+                    displayName: displayName,
+                    enabled: enabled,
+                    email: nil,
+                    planType: nil,
+                    accountId: nil,
+                    accessToken: nil,
+                    codexHomePath: nil,
+                    hasCredentials: hasCreds
+                ))
+            } else {
+                list.append(T3ProviderAccount(
+                    instanceId: instanceId,
+                    driver: driver,
+                    displayName: displayName,
+                    enabled: enabled,
+                    email: nil,
+                    planType: nil,
+                    accountId: nil,
+                    accessToken: nil,
+                    codexHomePath: nil,
+                    hasCredentials: enabled
+                ))
+            }
+        }
+
+        let driverRank: [String: Int] = ["codex": 0, "antigravity": 1, "claudeAgent": 2]
+        list.sort { a, b in
+            let ra = driverRank[a.driver] ?? 9
+            let rb = driverRank[b.driver] ?? 9
+            if ra != rb { return ra < rb }
+            if a.enabled != b.enabled { return a.enabled && !b.enabled }
+            if a.instanceId == a.driver && b.instanceId != b.driver { return true }
+            if b.instanceId == b.driver && a.instanceId != a.driver { return false }
+            return a.instanceId.localizedStandardCompare(b.instanceId) == .orderedAscending
         }
         return list
+    }
+
+    static func loadCodexLocalQuota(
+        instanceId: String,
+        codexHome: URL,
+        expectedAccountId: String?,
+        fallbackPlanType: String?
+    ) -> CodexQuotaInfo? {
+        let sessionsDir = codexHome.appendingPathComponent("sessions", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: sessionsDir.path) else { return nil }
+        guard let enumerator = FileManager.default.enumerator(
+            at: sessionsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+
+        var candidates: [(url: URL, mtime: Double)] = []
+        for case let fileURL as URL in enumerator {
+            let name = fileURL.lastPathComponent
+            guard name.hasPrefix("rollout-"), name.hasSuffix(".jsonl") else { continue }
+            let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard vals?.isRegularFile == true else { continue }
+            candidates.append((fileURL, vals?.contentModificationDate?.timeIntervalSince1970 ?? 0))
+        }
+        candidates.sort { $0.mtime > $1.mtime }
+
+        var fallbackMatch: CodexQuotaInfo? = nil
+        for item in candidates.prefix(25) {
+            guard let text = try? String(contentsOf: item.url, encoding: .utf8), !text.isEmpty else { continue }
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+            guard !lines.isEmpty else { continue }
+
+            var creatorAccountId: String? = nil
+            if let firstData = lines[0].data(using: .utf8),
+               let firstObj = try? JSONSerialization.jsonObject(with: firstData) as? [String: Any],
+               (firstObj["type"] as? String) == "session_meta",
+               let payload = firstObj["payload"] as? [String: Any] {
+                creatorAccountId = payload["creator_account_id"] as? String
+            }
+
+            let isExactAccount: Bool = {
+                guard let exp = expectedAccountId, !exp.isEmpty else { return true }
+                guard let cid = creatorAccountId, !cid.isEmpty else { return false }
+                return cid == exp
+            }()
+
+            var parsedQuota: CodexQuotaInfo? = nil
+            for rawLine in lines.reversed() {
+                guard rawLine.contains("rate_limits") else { continue }
+                guard let lineData = rawLine.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                      (obj["type"] as? String) == "event_msg",
+                      let payload = obj["payload"] as? [String: Any],
+                      (payload["type"] as? String) == "token_count",
+                      let rl = payload["rate_limits"] as? [String: Any] else { continue }
+
+                func parseWin(_ dict: [String: Any]?) -> CodexQuotaWindow? {
+                    guard let d = dict else { return nil }
+                    let used: Double? = (d["used_percent"] as? Double) ?? (d["used_percent"] as? Int).map { Double($0) }
+                    guard let u = used else { return nil }
+                    let mins = (d["window_minutes"] as? Int) ?? Int((d["window_minutes"] as? Double) ?? 0)
+                    let resets: Double? = (d["resets_at"] as? Double) ?? (d["resets_at"] as? Int).map { Double($0) }
+                    return CodexQuotaWindow(usedPercent: u, windowMinutes: mins > 0 ? mins : 300, resetsAt: resets)
+                }
+
+                let primary = parseWin(rl["primary"] as? [String: Any])
+                let secondary = parseWin(rl["secondary"] as? [String: Any])
+                if primary != nil || secondary != nil {
+                    let pt = (rl["plan_type"] as? String) ?? fallbackPlanType
+                    parsedQuota = CodexQuotaInfo(
+                        instanceId: instanceId,
+                        planType: pt,
+                        primary: primary,
+                        secondary: secondary,
+                        fetchedAt: item.mtime,
+                        source: "local"
+                    )
+                    break
+                }
+            }
+
+            if let q = parsedQuota {
+                if isExactAccount {
+                    return q
+                }
+                if fallbackMatch == nil {
+                    fallbackMatch = q
+                }
+            }
+        }
+        return fallbackMatch
+    }
+
+    static func parseCodexOnlineUsage(
+        instanceId: String,
+        data: Data,
+        now: TimeInterval,
+        fallbackPlanType: String?
+    ) -> CodexQuotaInfo? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rl = (root["rate_limit"] as? [String: Any]) ?? root
+
+        func parseOnlineWin(_ dict: [String: Any]?) -> CodexQuotaWindow? {
+            guard let d = dict else { return nil }
+            let used: Double? = (d["used_percent"] as? Double) ?? (d["used_percent"] as? Int).map { Double($0) }
+            guard let u = used else { return nil }
+            let secs = (d["limit_window_seconds"] as? Int) ?? Int((d["limit_window_seconds"] as? Double) ?? 0)
+            let mins = secs > 0 ? max(1, secs / 60) : ((d["window_minutes"] as? Int) ?? 300)
+            let resetAt: Double? = (d["reset_at"] as? Double) ?? (d["reset_at"] as? Int).map { Double($0) }
+            return CodexQuotaWindow(usedPercent: u, windowMinutes: mins, resetsAt: resetAt)
+        }
+
+        let primary = parseOnlineWin(rl["primary_window"] as? [String: Any] ?? rl["primary"] as? [String: Any])
+        let secondary = parseOnlineWin(rl["secondary_window"] as? [String: Any] ?? rl["secondary"] as? [String: Any])
+        guard primary != nil || secondary != nil else { return nil }
+        let pt = (root["plan_type"] as? String) ?? fallbackPlanType
+        return CodexQuotaInfo(
+            instanceId: instanceId,
+            planType: pt,
+            primary: primary,
+            secondary: secondary,
+            fetchedAt: now,
+            source: "online"
+        )
     }
 
     static func engineLabelForT3Run(
@@ -2935,7 +3915,19 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func readT3SQLiteSnapshot(homeDir: URL, now: TimeInterval) -> T3SyncSnapshot {
         let accounts = loadT3ProviderAccounts(homeDir: homeDir)
         let standaloneCodex = readStandaloneCodexTurns(homeDir: homeDir, accounts: accounts, now: now)
-        let localQuotas: [String: CodexQuotaInfo] = [:]
+        var localQuotas: [String: CodexQuotaInfo] = [:]
+        for acc in accounts where acc.driver == "codex" && acc.enabled {
+            if let path = acc.codexHomePath {
+                if let q = loadCodexLocalQuota(
+                    instanceId: acc.instanceId,
+                    codexHome: URL(fileURLWithPath: path, isDirectory: true),
+                    expectedAccountId: acc.accountId,
+                    fallbackPlanType: acc.planType
+                ) {
+                    localQuotas[acc.instanceId] = q
+                }
+            }
+        }
 
         let userdataDir = homeDir
             .appendingPathComponent(".t3", isDirectory: true)
@@ -3253,6 +4245,84 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func effectiveCodexQuotas() -> [String: CodexQuotaInfo] {
+        var result = cachedT3Snapshot.localCodexQuota
+        for (instId, online) in onlineCodexQuotaByInstance {
+            if let local = result[instId] {
+                if online.fetchedAt >= local.fetchedAt {
+                    result[instId] = online
+                }
+            } else {
+                result[instId] = online
+            }
+        }
+        return result
+    }
+
+    private func refreshCodexOnlineQuotas(force: Bool, now: TimeInterval) {
+        guard !isRefreshingCodexQuota else { return }
+        let codexAccounts = cachedT3Snapshot.accounts.filter {
+            $0.driver == "codex" && $0.enabled && ($0.accessToken?.isEmpty == false)
+        }
+        guard !codexAccounts.isEmpty else { return }
+        let targets = codexAccounts.filter { acc in
+            if force { return true }
+            guard let cached = onlineCodexQuotaByInstance[acc.instanceId] else { return true }
+            return (now - cached.fetchedAt) >= quotaCacheLifetime
+        }
+        guard !targets.isEmpty else { return }
+
+        isRefreshingCodexQuota = true
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6.0
+        cfg.timeoutIntervalForResource = 8.0
+        let session = URLSession(configuration: cfg)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var fetched: [String: CodexQuotaInfo] = [:]
+
+        for acc in targets {
+            guard let token = acc.accessToken, !token.isEmpty,
+                  let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let aid = acc.accountId, !aid.isEmpty {
+                req.setValue(aid, forHTTPHeaderField: "ChatGPT-Account-Id")
+            }
+            group.enter()
+            session.dataTask(with: req) { data, resp, err in
+                defer { group.leave() }
+                guard err == nil,
+                      let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let body = data,
+                      let parsed = Self.parseCodexOnlineUsage(
+                        instanceId: acc.instanceId,
+                        data: body,
+                        now: Date().timeIntervalSince1970,
+                        fallbackPlanType: acc.planType
+                      ) else {
+                    return
+                }
+                lock.lock()
+                fetched[acc.instanceId] = parsed
+                lock.unlock()
+            }.resume()
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            session.finishTasksAndInvalidate()
+            guard let self = self else { return }
+            self.isRefreshingCodexQuota = false
+            if !fetched.isEmpty {
+                for (k, v) in fetched {
+                    self.onlineCodexQuotaByInstance[k] = v
+                }
+                self.reloadStateAndUpdateUI()
+            }
+        }
+    }
+
     private func reloadStateAndUpdateUI(animateNotchFrame: Bool = false) {
         if let data = try? Data(contentsOf: stateFile),
            let decoded = try? JSONDecoder().decode(MonitorState.self, from: data) {
@@ -3283,7 +4353,8 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if top.channel == "2api" || top.channel == "gemini_app" || top.channel == "t3_delegate" {
                 targetTitle = "\(top.label) · \(top.detail)"
             } else {
-                targetTitle = t3ToolBadge(top.toolName)
+                let topTag = Self.conciseLeftWingTop(channel: top.channel, label: top.label)
+                targetTitle = "\(topTag) · \(Self.t3ToolAction(top.toolName))"
             }
             let split = Self.splitLeftWingLines(
                 channel: top.channel,
@@ -3374,6 +4445,22 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             wingLeftTop = split.top
             wingLeftBottom = split.bottom
             scheduleDwellExpiry(at: activeHoldUntil, now: now)
+        } else if now < bannerUntil, !bannerTitle.isEmpty {
+            targetChannel = bannerChannel
+            targetActive = false
+            hasLiveOrBannerActivity = true
+            targetTitle = bannerTitle
+            let split = Self.splitLeftWingLines(
+                channel: bannerChannel,
+                label: Self.channelShortLabel(bannerChannel),
+                detail: bannerTitle,
+                toolName: nil,
+                isTurn: false
+            )
+            wingLeftTop = split.top
+            wingLeftBottom = split.bottom
+            wingStatusOverride = "完成"
+            scheduleDwellExpiry(at: bannerUntil, now: now)
         } else {
             let turnTs = currentState?.lastTurnChannel?.finishedAt ?? 0
             let lastTs = currentState?.lastCall?.finishedAt ?? 0
@@ -3403,10 +4490,11 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
+        // Update Notch HUD if active
         if isUsingNotchMode, let baseGeom = currentGeometry, let panel = notchPanel, let view = notchView {
             let prevNotchState = notchSM.state
             isReloadingUI = true
-            notchSM.isBusy = false
+            notchSM.isBusy = isSwitchingAccount || isCheckingQuota
             notchSM.setActivityPresent(hasLiveOrBannerActivity)
             notchSM.setNotchOccupiedByOtherApp(isNotchOccupiedByOtherApp)
             isReloadingUI = false
@@ -3415,18 +4503,41 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             setAnimationRunning(showPulseAnim)
             let activeStep = showPulseAnim ? animStep : 0
 
+            let profiles = loadGeminiProfiles()
+            let choice = selection()
+            let activeName = activeMcpProfileName(in: profiles, choice: choice)
+            let allowed = profiles.filter(choice.allows)
+            let canSwitch = !isSwitchingAccount && !isLoggingInAccount && FileManager.default.isExecutableFile(atPath: geminiSwitchBin.path)
+            let hasRefreshableCodex = NotchContentView.showT3AccountsPanel && cachedT3Snapshot.accounts.contains { $0.driver == "codex" && $0.enabled && ($0.accessToken?.isEmpty == false) }
+            let canRefreshGemini = !isCheckingQuota && !isSwitchingAccount && !isLoggingInAccount && activeName != nil && !allowed.isEmpty && FileManager.default.isExecutableFile(atPath: geminiAppBin.path)
+            let canRefresh = canRefreshGemini || (!isRefreshingCodexQuota && hasRefreshableCodex)
+            let axTrustedOrDismissed = lastAXTrusted || UserDefaults.standard.bool(forKey: "AXBannerDismissed")
+
             let (idleSummary, idleCh, idleTid, idleEid) = idleSummaryLine(now: now)
             let defaultEnv = resolvedT3EnvironmentId()
             let hookHistory = (currentState?.history ?? []).filter { priorityMap[$0.channel] != nil }
             let filteredHistory = Self.mergeHistoryWithSQLite(hookHistory: hookHistory, sqliteSnapshot: cachedT3Snapshot)
+            let mergedCodexQuotas = NotchContentView.showT3AccountsPanel ? effectiveCodexQuotas() : [:]
 
             let rightWing = Self.buildRightWingContent(
                 distinctCount: wingDistinctCount,
                 secondaryChannel: wingSecondaryChannel,
                 secondaryText: wingSecondaryText,
                 statusOverride: wingStatusOverride,
-                elapsedSeconds: wingElapsedSeconds
+                elapsedSeconds: wingElapsedSeconds,
+                activeProfileName: activeName,
+                profiles: profiles,
+                quotaByProfile: quotaByProfile,
+                recentHistory: filteredHistory,
+                now: now
             )
+
+            let activeT3Ids = Set(cachedT3Snapshot.activeRuns.compactMap { r -> String? in
+                let id = (r.providerInstanceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !id.isEmpty { return id }
+                let p = r.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+                return p.isEmpty ? nil : p
+            })
 
             let prelimSnapshot = NotchRenderSnapshot(
                 hudState: notchSM.state,
@@ -3449,9 +4560,22 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 idleEnvironmentId: idleEid ?? defaultEnv,
                 defaultT3EnvironmentId: defaultEnv,
                 recentHistory: filteredHistory,
+                profiles: profiles,
+                approvedEmails: choice.approved,
+                activeProfileName: activeName,
+                quotaByProfile: quotaByProfile,
+                quotaHeader: quotaHeaderTitle(now: now),
+                isCheckingQuota: isCheckingQuota,
+                isSwitchingAccount: isSwitchingAccount,
+                isLoggingInAccount: isLoggingInAccount,
+                canSwitch: canSwitch,
+                canRefreshQuota: canRefresh,
                 isPinned: notchSM.isPinned,
                 now: now,
-                isAccessibilityTrusted: lastAXTrusted
+                isAccessibilityTrusted: axTrustedOrDismissed,
+                t3Accounts: NotchContentView.showT3AccountsPanel ? cachedT3Snapshot.accounts : [],
+                codexQuotaByInstance: mergedCodexQuotas,
+                activeT3InstanceIds: activeT3Ids
             )
 
             let desiredContentH = view.computeExpandedContentHeight(for: prelimSnapshot)
@@ -3488,9 +4612,22 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 idleEnvironmentId: prelimSnapshot.idleEnvironmentId,
                 defaultT3EnvironmentId: prelimSnapshot.defaultT3EnvironmentId,
                 recentHistory: prelimSnapshot.recentHistory,
+                profiles: prelimSnapshot.profiles,
+                approvedEmails: prelimSnapshot.approvedEmails,
+                activeProfileName: prelimSnapshot.activeProfileName,
+                quotaByProfile: prelimSnapshot.quotaByProfile,
+                quotaHeader: prelimSnapshot.quotaHeader,
+                isCheckingQuota: prelimSnapshot.isCheckingQuota,
+                isSwitchingAccount: prelimSnapshot.isSwitchingAccount,
+                isLoggingInAccount: prelimSnapshot.isLoggingInAccount,
+                canSwitch: prelimSnapshot.canSwitch,
+                canRefreshQuota: prelimSnapshot.canRefreshQuota,
                 isPinned: prelimSnapshot.isPinned,
                 now: prelimSnapshot.now,
-                isAccessibilityTrusted: prelimSnapshot.isAccessibilityTrusted
+                isAccessibilityTrusted: prelimSnapshot.isAccessibilityTrusted,
+                t3Accounts: prelimSnapshot.t3Accounts,
+                codexQuotaByInstance: prelimSnapshot.codexQuotaByInstance,
+                activeT3InstanceIds: prelimSnapshot.activeT3InstanceIds
             )
 
             let targetFrame: NSRect
@@ -3518,10 +4655,17 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             panel.hasShadow = (notchSM.state == .expanded)
             if notchAnimTimer != nil && notchAnimTargetFrame == panelTargetFrame {
-                // keep animation uninterrupted
+                // Mid-flight to exact same target: let smooth notch stretch finish uninterrupted.
             } else if panel.frame != panelTargetFrame {
                 if shouldAnimate {
-                    let duration: TimeInterval = (notchSM.state == .active && prevNotchState == .idle) ? 0.26 : 0.22
+                    let duration: TimeInterval
+                    if notchSM.state == .active && prevNotchState == .idle {
+                        duration = 0.26
+                    } else if notchSM.state == .idle && prevNotchState == .active {
+                        duration = 0.22
+                    } else {
+                        duration = 0.22
+                    }
                     startNotchFrameAnimation(
                         panel: panel,
                         view: view,
@@ -3545,11 +4689,14 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 colorProvider: { [weak self] ch in self?.color(for: ch) ?? .labelColor },
                 formatClock: { [weak self] ts in self?.formatClock(ts) ?? "--:--:--" },
                 formatDuration: { [weak self] ms in self?.formatDuration(ms) ?? "" },
+                tierFormatter: { [weak self] t in self?.formatTierLabel(t) ?? "未知" },
+                prefixFormatter: { [weak self] p in self?.accountDisplayPrefix(for: p) ?? p.name },
                 truncateFn: { [weak self] s, n in self?.truncate(s, maxLen: n) ?? s }
             )
             return
         }
 
+        // Fallback NSStatusItem rendering (non-notched / fullscreen displays)
         setAnimationRunning(targetActive)
         let step = targetActive ? animStep : 0
         guard let button = statusItem?.button else { return }
@@ -3682,6 +4829,10 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        addGeminiQuotaMenuItems(to: menu, now: now)
+
+        menu.addItem(.separator())
+
         let legendItem = NSMenuItem(title: "通道色标说明", action: nil, keyEquivalent: "")
         let legendMenu = NSMenu()
         for (ch, desc) in [
@@ -3713,7 +4864,852 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    func menuDidClose(_ menu: NSMenu) {}
+    func menuDidClose(_ menu: NSMenu) {
+        openMenuQuotaHeaderItem = nil
+        openMenuQuotaActionItem = nil
+        openMenuProfileItems.removeAll()
+    }
+
+    // MARK: - Accounts, Whitelist & Quota Throttling
+
+    private func formatTierLabel(_ raw: String?) -> String {
+        switch (raw ?? "").lowercased() {
+        case "pro": return "Pro"
+        case "ultra", "ultra_neon": return "Ultra"
+        case "plus": return "Plus"
+        case "free": return "Free"
+        case "": return "未知"
+        default: return raw ?? "未知"
+        }
+    }
+
+    private func decodeJSON<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func loadGeminiProfiles() -> [GeminiSavedProfile] {
+        let fm = FileManager.default
+        var saved: [GeminiSavedProfile] = []
+
+        if let entries = try? fm.contentsOfDirectory(
+            at: geminiProfilesDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            saved = entries.compactMap { dir in
+                let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { return nil }
+                let authFile = dir.appendingPathComponent("mcp-auth.json")
+                guard let mcp = decodeJSON(GeminiMcpAuth.self, at: authFile),
+                      !(mcp.refresh ?? "").isEmpty else { return nil }
+                return GeminiSavedProfile(
+                    name: dir.lastPathComponent,
+                    email: mcp.accountEmail,
+                    tier: mcp.subscriptionTier,
+                    mcpAuthPath: authFile
+                )
+            }.sorted { lhs, rhs in
+                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+
+        if fm.fileExists(atPath: geminiLiveMcpAuthFile.path),
+           let live = decodeJSON(GeminiMcpAuth.self, at: geminiLiveMcpAuthFile),
+           !(live.refresh ?? "").isEmpty,
+           let liveEmail = live.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !liveEmail.isEmpty {
+            let alreadySaved = saved.contains { ($0.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == liveEmail }
+            if !alreadySaved {
+                saved.append(
+                    GeminiSavedProfile(
+                        name: "__antigravity_live__",
+                        email: live.accountEmail,
+                        tier: live.subscriptionTier,
+                        mcpAuthPath: geminiLiveMcpAuthFile
+                    )
+                )
+            }
+        }
+
+        return saved
+    }
+
+    private func quotaDotImage(for quota: GeminiProfileQuota?) -> NSImage {
+        let color: NSColor
+        if let err = quota?.errorMessage, !err.isEmpty {
+            color = .systemRed
+        } else if let cur = quota?.currentPercent {
+            if cur <= 6 {
+                color = .systemRed
+            } else if cur <= 25 {
+                color = .systemOrange
+            } else {
+                color = NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+            }
+        } else {
+            color = .tertiaryLabelColor
+        }
+        let size: CGFloat = 10
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+            let dot: CGFloat = 7.0
+            let offset = (size - dot) / 2.0
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: offset, y: offset, width: dot, height: dot)).fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    private func accountDisplayPrefix(for profile: GeminiSavedProfile) -> String {
+        let email = profile.email ?? profile.name
+        return email.split(separator: "@").first.map(String.init) ?? email
+    }
+
+    private func formatQuotaRowTitle(profile: GeminiSavedProfile, quota: GeminiProfileQuota?) -> String {
+        let prefix = accountDisplayPrefix(for: profile)
+        let tier = formatTierLabel(quota?.tier ?? profile.tier)
+        guard let quota = quota else {
+            return isCheckingQuota ? "\(prefix) [\(tier)]  查询中…" : "\(prefix) [\(tier)]  待查询"
+        }
+        if let err = quota.errorMessage, !err.isEmpty {
+            return "\(prefix) [\(tier)]  查询失败（\(truncate(err, maxLen: 16))）"
+        }
+        let curStr: String
+        if let cur = quota.currentPercent {
+            if cur < 100, let reset = quota.currentResetLocal, !reset.isEmpty {
+                curStr = "5h \(cur)%(\(reset)重置)"
+            } else {
+                curStr = "5h \(cur)%"
+            }
+        } else {
+            curStr = "5h --"
+        }
+        let weekStr = quota.weeklyPercent.map { "周 \($0)%" } ?? "周 --"
+        return "\(prefix) [\(tier)]  \(curStr) · \(weekStr)"
+    }
+
+    private func quotaHeaderTitle(now: TimeInterval) -> String {
+        if isLoggingInAccount {
+            return "2api 账号与额度 · 浏览器登录中…"
+        }
+        if isSwitchingAccount {
+            return "2api 账号与额度 · 切换中…"
+        }
+        if isCheckingQuota {
+            return "2api 账号与额度 · 刷新中…"
+        }
+        if let ts = quotaLastFetchedAt {
+            return "2api 账号与额度（\(formatRelative(ts, now: now))）"
+        }
+        return "2api 账号与额度 · 点击切号"
+    }
+
+    private struct Selection: Codable {
+        var selected: String
+        var approved: [String: String]
+
+        func allows(_ profile: GeminiSavedProfile) -> Bool {
+            guard let email = profile.email?.lowercased(), !email.isEmpty else { return false }
+            return approved[profile.name] == email
+        }
+    }
+
+    private struct ProtectedPolicy: Decodable {
+        let salt: String
+        let entries: [String]
+    }
+
+    private func selectionFileURL() -> URL {
+        homeDir.appendingPathComponent(".config/ai-channel-monitor/selection.json")
+    }
+
+    private func selection() -> Selection {
+        return decodeJSON(Selection.self, at: selectionFileURL()) ?? Selection(selected: "", approved: [:])
+    }
+
+    private func saveSelection(_ sel: Selection) {
+        let file = selectionFileURL()
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? enc.encode(sel) else { return }
+        try? data.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private func activeMcpProfileName(in profiles: [GeminiSavedProfile], choice: Selection) -> String? {
+        guard let live = decodeJSON(GeminiMcpAuth.self, at: geminiLiveMcpAuthFile),
+              let email = live.accountEmail?.lowercased(), !email.isEmpty
+        else { return nil }
+        if !choice.selected.isEmpty,
+           choice.approved[choice.selected] == email,
+           profiles.contains(where: { $0.name == choice.selected && choice.allows($0) }) {
+            return choice.selected
+        }
+        if let matched = profiles.first(where: { ($0.email?.lowercased() == email) && choice.allows($0) }) {
+            return matched.name
+        }
+        return nil
+    }
+
+    private func triggerStaleQuotaRefreshIfNeeded(now: TimeInterval) {
+        let profiles = loadGeminiProfiles()
+        let choice = selection()
+        let activeName = activeMcpProfileName(in: profiles, choice: choice)
+        let allowed = profiles.filter(choice.allows)
+        quotaByProfile = quotaByProfile.filter { choice.approved[$0.key] == $0.value.email.lowercased() }
+
+        // A failed lookup is cached too. Reopening HUD/menu must not trigger a retry loop.
+        if activeName != nil {
+            let stale = allowed.filter { profile in
+                guard let cached = quotaByProfile[profile.name] else { return true }
+                return now - cached.fetchedAt >= quotaCacheLifetime
+            }
+            refreshQuotas(stale, flashBannerOnFinish: false)
+        }
+        if NotchContentView.showT3AccountsPanel {
+            refreshCodexOnlineQuotas(force: false, now: now)
+        }
+    }
+
+    /// Invoked only when the user expands the Notch HUD.
+    func onNotchExpanded(now: TimeInterval) {
+        triggerStaleQuotaRefreshIfNeeded(now: now)
+    }
+
+    private func addGeminiQuotaMenuItems(to menu: NSMenu, now: TimeInterval) {
+        let profiles = loadGeminiProfiles()
+        let choice = selection()
+        let activeName = activeMcpProfileName(in: profiles, choice: choice)
+        let allowed = profiles.filter(choice.allows)
+        quotaByProfile = quotaByProfile.filter { choice.approved[$0.key] == $0.value.email.lowercased() }
+        let canSwitch = !isSwitchingAccount && !isLoggingInAccount && FileManager.default.isExecutableFile(atPath: geminiSwitchBin.path)
+
+        let header = NSMenuItem(title: quotaHeaderTitle(now: now), action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        openMenuQuotaHeaderItem = header
+        openMenuProfileItems.removeAll()
+
+        if profiles.isEmpty {
+            let empty = NSMenuItem(title: "  未发现 Gemini 账号凭证（点击下方添加）", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            for profile in profiles {
+                let q = quotaByProfile[profile.name]
+                let isLiveUnmanaged = (profile.name == "__antigravity_live__")
+                let title: String
+                if isLiveUnmanaged {
+                    title = accountDisplayPrefix(for: profile) + " · Antigravity（点击纳管）"
+                } else if choice.allows(profile) {
+                    title = formatQuotaRowTitle(profile: profile, quota: q)
+                } else {
+                    title = accountDisplayPrefix(for: profile) + " · 未确认"
+                }
+                let item = NSMenuItem(
+                    title: title,
+                    action: profile.name == "default" ? nil : #selector(switchGeminiProfile(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = profile.name
+                item.state = (profile.name == activeName) ? .on : .off
+                item.image = quotaDotImage(for: q)
+                item.isEnabled = isLiveUnmanaged ? (!isSwitchingAccount && !isLoggingInAccount) : ((profile.name != "default") && canSwitch)
+                menu.addItem(item)
+                openMenuProfileItems[profile.name] = item
+            }
+        }
+
+        let addTitle = isLoggingInAccount ? "正在登录 Gemini 账号…" : "添加 / 登录 Gemini 账号…"
+        let addItem = NSMenuItem(title: addTitle, action: #selector(addGeminiAccount), keyEquivalent: "")
+        addItem.target = self
+        addItem.isEnabled = !isLoggingInAccount && !isSwitchingAccount
+        menu.addItem(addItem)
+
+        let actionTitle = isCheckingQuota ? "正在刷新 Gemini App 额度…" : "刷新 Gemini App 额度"
+        let quotaItem = NSMenuItem(title: actionTitle, action: #selector(refreshAllGeminiQuotas), keyEquivalent: "")
+        quotaItem.target = self
+        quotaItem.isEnabled = !isCheckingQuota && !isSwitchingAccount && !isLoggingInAccount && activeName != nil && !allowed.isEmpty && FileManager.default.isExecutableFile(atPath: geminiAppBin.path)
+        menu.addItem(quotaItem)
+        openMenuQuotaActionItem = quotaItem
+
+        triggerStaleQuotaRefreshIfNeeded(now: now)
+    }
+
+    private func formatIsoResetToLocalClock(_ iso: String) -> String? {
+        let fWithFrac = ISO8601DateFormatter()
+        fWithFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fNoFrac = ISO8601DateFormatter()
+        fNoFrac.formatOptions = [.withInternetDateTime]
+        guard let date = fWithFrac.date(from: iso) ?? fNoFrac.date(from: iso) else {
+            return nil
+        }
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df.string(from: date)
+    }
+
+    private func parsePercentAndReset(from line: Substring) -> (Int?, String?) {
+        var pct: Int?
+        var reset: String?
+        if let pctRange = line.range(of: #"\d+%"#, options: .regularExpression) {
+            pct = Int(line[pctRange].dropLast())
+        }
+        if let resetRange = line.range(of: #"resets:\s*([^\)]+)"#, options: .regularExpression) {
+            let matched = String(line[resetRange])
+            let iso = matched.replacingOccurrences(of: #"^resets:\s*"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            reset = formatIsoResetToLocalClock(iso)
+        }
+        return (pct, reset)
+    }
+
+    private func parseQuotaPayload(profile: GeminiSavedProfile, stdout: String, exitCode: Int32, stderr: String) -> GeminiProfileQuota {
+        let now = Date().timeIntervalSince1970
+        let fallbackEmail = profile.email ?? profile.name
+        let fallbackTier = profile.tier ?? "unknown"
+
+        guard exitCode == 0,
+              let data = stdout.data(using: .utf8),
+              let json = try? JSONDecoder().decode(GeminiQuotaJson.self, from: data),
+              json.ok == true,
+              let text = json.text else {
+            let rawErr = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = rawErr.isEmpty ? "exit \(exitCode)" : rawErr
+            return GeminiProfileQuota(
+                profileName: profile.name,
+                email: fallbackEmail,
+                tier: fallbackTier,
+                currentPercent: nil,
+                currentResetLocal: nil,
+                weeklyPercent: nil,
+                weeklyResetLocal: nil,
+                errorMessage: msg,
+                fetchedAt: now
+            )
+        }
+
+        var curPct: Int?
+        var curReset: String?
+        var weekPct: Int?
+        var weekReset: String?
+        for line in text.split(separator: "\n") {
+            if line.contains("Current usage:") {
+                (curPct, curReset) = parsePercentAndReset(from: line)
+            } else if line.contains("Weekly limit:") {
+                (weekPct, weekReset) = parsePercentAndReset(from: line)
+            }
+        }
+
+        return GeminiProfileQuota(
+            profileName: profile.name,
+            email: json.accountEmail ?? fallbackEmail,
+            tier: json.subscriptionTier ?? fallbackTier,
+            currentPercent: curPct,
+            currentResetLocal: curReset,
+            weeklyPercent: weekPct,
+            weeklyResetLocal: weekReset,
+            errorMessage: nil,
+            fetchedAt: now
+        )
+    }
+
+    private func runCLI(executable: URL, arguments: [String], authPath: URL, completion: @escaping (Int32, String, String) -> Void) {
+        let homePath = homeDir.path
+        let localBin = homeDir.appendingPathComponent(".local/bin").path
+        let localNodeBin = homeDir.appendingPathComponent(".local/opt/node/bin").path
+        let enrichedPath = "\(localBin):\(localNodeBin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = executable
+            proc.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = homePath
+            env["PATH"] = enrichedPath
+            env["GEMINI_CLI_AUTH_PATH"] = authPath.path
+            proc.environment = env
+
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+
+            do {
+                try proc.run()
+            } catch {
+                DispatchQueue.main.async {
+                    completion(-1, "", error.localizedDescription)
+                }
+                return
+            }
+
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+
+            let stdout = String(data: outData, encoding: .utf8) ?? ""
+            let stderr = String(data: errData, encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                completion(proc.terminationStatus, stdout, stderr)
+            }
+        }
+    }
+
+    private func showFlashBanner(channel: String, title: String, duration: TimeInterval = 2.5) {
+        bannerChannel = channel
+        bannerTitle = title
+        bannerUntil = Date().timeIntervalSince1970 + duration
+        reloadStateAndUpdateUI(animateNotchFrame: true)
+    }
+
+    private func showErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private func normalizeEmailForProtection(_ raw: String) -> String {
+        let addr = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = addr.split(separator: "@", maxSplits: 1)
+        guard parts.count == 2 else { return addr }
+        let user = String(parts[0])
+        let domain = String(parts[1])
+        if domain == "gmail.com" || domain == "googlemail.com" {
+            let base = user.split(separator: "+", maxSplits: 1).first.map(String.init) ?? user
+            return base.replacingOccurrences(of: ".", with: "") + "@gmail.com"
+        }
+        return addr
+    }
+
+    private func isProtectedEmail(_ raw: String) -> Bool {
+        let normalized = normalizeEmailForProtection(raw)
+        var policyURLs: [URL] = [
+            homeDir.appendingPathComponent(".config/ai-channel-monitor/protected.json")
+        ]
+        if let resURL = Bundle.main.resourceURL {
+            policyURLs.append(resURL.appendingPathComponent("protected.json"))
+        }
+        for url in policyURLs {
+            guard let policy = decodeJSON(ProtectedPolicy.self, at: url),
+                  !policy.entries.isEmpty else { continue }
+            let digest = SHA256.hash(data: Data((policy.salt + normalized).utf8))
+            let hex = digest.map { String(format: "%02x", $0) }.joined()
+            if policy.entries.contains(hex) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func sanitizedProfileName(preferred: String?, email: String) -> String {
+        let rawBase: String
+        if let pref = preferred?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
+            rawBase = pref
+        } else {
+            rawBase = email.split(separator: "@").first.map(String.init) ?? "account"
+        }
+        let cleaned = rawBase.replacingOccurrences(of: #"[^A-Za-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        return cleaned.isEmpty ? "account" : cleaned
+    }
+
+    private func uniqueProfileName(base: String, matchingEmail emailLower: String) -> String {
+        let fm = FileManager.default
+        let existingDir = geminiProfilesDir.appendingPathComponent(base, isDirectory: true)
+        let existingAuth = existingDir.appendingPathComponent("mcp-auth.json")
+        if !fm.fileExists(atPath: existingDir.path) {
+            return base
+        }
+        if let mcp = decodeJSON(GeminiMcpAuth.self, at: existingAuth),
+           mcp.accountEmail?.lowercased() == emailLower {
+            return base
+        }
+        for i in 2...50 {
+            let cand = "\(base)-\(i)"
+            let dir = geminiProfilesDir.appendingPathComponent(cand, isDirectory: true)
+            if !fm.fileExists(atPath: dir.path) { return cand }
+            if let mcp = decodeJSON(GeminiMcpAuth.self, at: dir.appendingPathComponent("mcp-auth.json")),
+               mcp.accountEmail?.lowercased() == emailLower {
+                return cand
+            }
+        }
+        return "\(base)-\(Int(Date().timeIntervalSince1970))"
+    }
+
+    private func syncAuthDataToLive(data: Data) {
+        let fm = FileManager.default
+        let cliDir = homeDir.appendingPathComponent(".gemini-app2api-cli", isDirectory: true)
+        let targets = [
+            geminiLiveMcpAuthFile,
+            cliDir.appendingPathComponent("auth.json")
+        ]
+        for url in targets {
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
+                continue
+            }
+            try? data.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    private func resolveNodeExecutable() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("Helpers/node"))
+        }
+        candidates.append(contentsOf: [
+            homeDir.appendingPathComponent(".local/bin/node"),
+            homeDir.appendingPathComponent(".local/opt/node/bin/node"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/node"),
+            URL(fileURLWithPath: "/usr/local/bin/node")
+        ])
+        return candidates.first { fm.isExecutableFile(atPath: $0.path) }
+    }
+
+    private func resolveMcpAuthModuleURL() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("cli/extensions/mcp/auth.js"))
+        }
+        candidates.append(contentsOf: [
+            homeDir.appendingPathComponent(".local/opt/node/lib/node_modules/gemini-app-cli/extensions/mcp/auth.js"),
+            homeDir.appendingPathComponent(".local/opt/node/lib/node_modules/mcp-gemini-app/extensions/mcp/auth.js"),
+            URL(fileURLWithPath: "/opt/homebrew/lib/node_modules/mcp-gemini-app/extensions/mcp/auth.js"),
+            URL(fileURLWithPath: "/opt/homebrew/lib/node_modules/gemini-app-cli/extensions/mcp/auth.js"),
+            URL(fileURLWithPath: "/usr/local/lib/node_modules/mcp-gemini-app/extensions/mcp/auth.js")
+        ])
+        for bin in [homeDir.appendingPathComponent(".local/bin/mcp-gemini-app"), URL(fileURLWithPath: "/opt/homebrew/bin/mcp-gemini-app")] {
+            if fm.fileExists(atPath: bin.path) {
+                let resolved = bin.resolvingSymlinksInPath()
+                let sameDirAuth = resolved.deletingLastPathComponent().appendingPathComponent("auth.js")
+                candidates.append(sameDirAuth)
+                let pkgAuth = resolved.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("extensions/mcp/auth.js")
+                candidates.append(pkgAuth)
+            }
+        }
+        return candidates.first { fm.fileExists(atPath: $0.path) }
+    }
+
+    @objc private func addGeminiAccount() {
+        guard !isLoggingInAccount, !isSwitchingAccount else { return }
+        guard let nodeURL = resolveNodeExecutable() else {
+            showErrorAlert(title: "缺少 Node 运行时", message: "未找到 node（请安装 Node.js >= 22 或运行 install.sh --profile full）。")
+            return
+        }
+        guard let authJsURL = resolveMcpAuthModuleURL() else {
+            showErrorAlert(title: "缺少 Gemini 登录模块", message: "未找到 mcp-gemini-app / gemini-app-cli（请运行 npm install -g mcp-gemini-app gemini-app-cli 或 install.sh --profile full）。")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "添加 / 登录 Gemini 账号"
+        alert.informativeText = "将打开浏览器完成 Google OAuth 登录并自动接受服务条款，保存后同步给 2api 与 Antigravity 侧边栏。\n请使用专用小号（个人主号可写入 protected.json 自动拦截）。"
+        let aliasField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        aliasField.placeholderString = "账号别名（留空按邮箱前缀自动命名）"
+        alert.accessoryView = aliasField
+        alert.addButton(withTitle: "打开浏览器登录")
+        alert.addButton(withTitle: "取消")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let requestedAlias = aliasField.stringValue
+        let stagingDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("aicm-login-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let stagingAuth = stagingDir.appendingPathComponent("auth.json")
+
+        isLoggingInAccount = true
+        showFlashBanner(channel: "2api", title: "准备 Google 登录…", duration: 15.0)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let bgFM = FileManager.default
+            defer { try? bgFM.removeItem(at: stagingDir) }
+            let proc = Process()
+            proc.executableURL = nodeURL
+            let jsCode = "import { pathToFileURL } from 'node:url'; const { createMcpAuthManager } = await import(pathToFileURL(process.env.AICM_AUTH_JS).href); const auth = createMcpAuthManager(); await auth.login({ acceptTerms: true, input: process.stdin, output: process.stderr });"
+            proc.arguments = ["--input-type=module", "-e", jsCode]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = self?.homeDir.path ?? NSHomeDirectory()
+            env["AICM_AUTH_JS"] = authJsURL.path
+            env["GEMINI_MCP_AUTH_PATH"] = stagingAuth.path
+            proc.environment = env
+
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+
+            var openedBrowser = false
+            var errAcc = ""
+            let errLock = NSLock()
+            errPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { return }
+                let str = String(data: chunk, encoding: .utf8) ?? ""
+                errLock.lock()
+                errAcc += str
+                let snapshot = errAcc
+                let shouldCheck = !openedBrowser
+                errLock.unlock()
+                if shouldCheck,
+                   let range = snapshot.range(of: #"https://accounts\.google\.com/[^\s]+"#, options: .regularExpression) {
+                    let urlStr = String(snapshot[range])
+                    if let url = URL(string: urlStr) {
+                        errLock.lock()
+                        openedBrowser = true
+                        errLock.unlock()
+                        DispatchQueue.main.async {
+                            NSWorkspace.shared.open(url)
+                            self?.showFlashBanner(channel: "2api", title: "请在浏览器完成 Google 登录…", duration: 120.0)
+                        }
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isLoggingInAccount = false
+                    self.bannerUntil = 0
+                    self.reloadStateAndUpdateUI()
+                    self.showErrorAlert(title: "启动登录失败", message: error.localizedDescription)
+                }
+                return
+            }
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let tailData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            if !tailData.isEmpty, let s = String(data: tailData, encoding: .utf8) {
+                errLock.lock(); errAcc += s; errLock.unlock()
+            }
+            let code = proc.terminationStatus
+
+            let authData = try? Data(contentsOf: stagingAuth)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isLoggingInAccount = false
+                self.bannerUntil = 0
+
+                guard code == 0,
+                      let data = authData,
+                      let mcp = try? JSONDecoder().decode(GeminiMcpAuth.self, from: data),
+                      !(mcp.refresh ?? "").isEmpty,
+                      let emailRaw = mcp.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !emailRaw.isEmpty else {
+                    self.reloadStateAndUpdateUI()
+                    errLock.lock(); let errText = errAcc.trimmingCharacters(in: .whitespacesAndNewlines); errLock.unlock()
+                    self.showErrorAlert(title: "Google 登录未完成", message: errText.isEmpty ? "exit \(code)" : errText)
+                    return
+                }
+
+                let emailLower = emailRaw.lowercased()
+                if self.isProtectedEmail(emailLower) {
+                    self.reloadStateAndUpdateUI()
+                    self.showErrorAlert(title: "已拦截受保护主号", message: "\(emailRaw) 在受保护主号列表中，请改用专用小号登录。")
+                    return
+                }
+
+                let mainFM = FileManager.default
+                let baseName = self.sanitizedProfileName(preferred: requestedAlias, email: emailLower)
+                let finalName = self.uniqueProfileName(base: baseName, matchingEmail: emailLower)
+                let destDir = self.geminiProfilesDir.appendingPathComponent(finalName, isDirectory: true)
+                try? mainFM.createDirectory(at: self.geminiProfilesDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? mainFM.createDirectory(at: destDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let destFile = destDir.appendingPathComponent("mcp-auth.json")
+                try? data.write(to: destFile, options: .atomic)
+                try? mainFM.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destFile.path)
+
+                self.syncAuthDataToLive(data: data)
+                var sel = self.selection()
+                sel.approved[finalName] = emailLower
+                sel.selected = finalName
+                self.saveSelection(sel)
+
+                if mainFM.isExecutableFile(atPath: self.geminiSwitchBin.path) {
+                    self.runCLI(executable: self.geminiSwitchBin, arguments: ["use", finalName], authPath: self.geminiLiveMcpAuthFile) { _, _, _ in }
+                }
+
+                let shortName = emailRaw.split(separator: "@").first.map(String.init) ?? finalName
+                self.showFlashBanner(channel: "2api", title: "已登录 \(shortName)")
+                self.triggerStaleQuotaRefreshIfNeeded(now: Date().timeIntervalSince1970)
+            }
+        }
+    }
+
+    @objc private func switchGeminiProfile(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        switchGeminiProfileByName(name)
+    }
+
+    private func switchGeminiProfileByName(_ name: String) {
+        guard !isSwitchingAccount, !isLoggingInAccount else { return }
+        guard let target = loadGeminiProfiles().first(where: { $0.name == name }),
+              let address = target.email?.lowercased(), !address.isEmpty else { return }
+
+        if name == "__antigravity_live__" {
+            let alert = NSAlert()
+            alert.messageText = "纳管 Antigravity 当前登录账号？"
+            alert.informativeText = address + "\n纳管后可直接在 AI 通道内切换账号并查询 5h / 周额度。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "确认纳管")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            if isProtectedEmail(address) {
+                showErrorAlert(title: "已拦截受保护主号", message: "\(address) 在受保护主号列表中，请使用专用小号。")
+                return
+            }
+            guard let data = try? Data(contentsOf: geminiLiveMcpAuthFile) else { return }
+            let fm = FileManager.default
+            let base = sanitizedProfileName(preferred: nil, email: address)
+            let finalName = uniqueProfileName(base: base, matchingEmail: address)
+            let destDir = geminiProfilesDir.appendingPathComponent(finalName, isDirectory: true)
+            try? fm.createDirectory(at: geminiProfilesDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? fm.createDirectory(at: destDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let destFile = destDir.appendingPathComponent("mcp-auth.json")
+            try? data.write(to: destFile, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destFile.path)
+            syncAuthDataToLive(data: data)
+            var sel = selection()
+            sel.approved[finalName] = address
+            sel.selected = finalName
+            saveSelection(sel)
+            let shortName = accountDisplayPrefix(for: target)
+            showFlashBanner(channel: "2api", title: "已纳管 \(shortName)")
+            triggerStaleQuotaRefreshIfNeeded(now: Date().timeIntervalSince1970)
+            return
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: geminiSwitchBin.path) else {
+            showErrorAlert(title: "未找到切号脚本", message: "缺少可执行文件：\(geminiSwitchBin.path)")
+            return
+        }
+
+        var action = ["use", name]
+        if !selection().allows(target) {
+            let alert = NSAlert()
+            alert.messageText = "确认是专用小号并切换？"
+            alert.informativeText = address + "\n只用于 2api。下次展开面板或打开菜单时可查询该账号额度。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "确认是小号")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            if isProtectedEmail(address) {
+                showErrorAlert(title: "已拦截受保护主号", message: "\(address) 在受保护主号列表中。")
+                return
+            }
+            var sel = selection()
+            sel.approved[name] = address
+            saveSelection(sel)
+            action = ["approve", name, address]
+        }
+        isSwitchingAccount = true
+        reloadStateAndUpdateUI()
+        runCLI(executable: geminiSwitchBin, arguments: action, authPath: geminiLiveMcpAuthFile) { [weak self] code, stdout, stderr in
+            guard let self = self else { return }
+            self.isSwitchingAccount = false
+            if code != 0 {
+                let msg = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.reloadStateAndUpdateUI()
+                self.showErrorAlert(title: "切换 Gemini 账号失败", message: msg.isEmpty ? fallback : msg)
+                return
+            }
+            let shortName = self.accountDisplayPrefix(for: target)
+            self.showFlashBanner(channel: "2api", title: "已切 \(shortName.isEmpty ? name : shortName)")
+            self.triggerStaleQuotaRefreshIfNeeded(now: Date().timeIntervalSince1970)
+        }
+    }
+
+    @objc private func refreshAllGeminiQuotas() {
+        let now = Date().timeIntervalSince1970
+        if NotchContentView.showT3AccountsPanel {
+            refreshCodexOnlineQuotas(force: true, now: now)
+        }
+        let choice = selection()
+        let profiles = loadGeminiProfiles()
+        guard activeMcpProfileName(in: profiles, choice: choice) != nil else { return }
+        refreshQuotas(profiles.filter(choice.allows), flashBannerOnFinish: true)
+    }
+
+    private func refreshQuotas(_ profiles: [GeminiSavedProfile], flashBannerOnFinish: Bool) {
+        guard !isCheckingQuota, !isSwitchingAccount, !profiles.isEmpty,
+              FileManager.default.isExecutableFile(atPath: geminiAppBin.path) else { return }
+
+        isCheckingQuota = true
+        let now = Date().timeIntervalSince1970
+        openMenuQuotaHeaderItem?.title = quotaHeaderTitle(now: now)
+        openMenuQuotaActionItem?.title = "正在刷新 Gemini App 额度…"
+        openMenuQuotaActionItem?.isEnabled = false
+        reloadStateAndUpdateUI()
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var results: [String: GeminiProfileQuota] = [:]
+
+        for profile in profiles {
+            group.enter()
+            runCLI(executable: geminiAppBin, arguments: ["quota", "--json"], authPath: profile.mcpAuthPath) { code, stdout, stderr in
+                let parsed = self.parseQuotaPayload(profile: profile, stdout: stdout, exitCode: code, stderr: stderr)
+                lock.lock()
+                results[profile.name] = parsed
+                lock.unlock()
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            guard let self = self else { return }
+            self.isCheckingQuota = false
+            let finishedAt = Date().timeIntervalSince1970
+            self.quotaLastFetchedAt = finishedAt
+            for (k, v) in results {
+                self.quotaByProfile[k] = v
+            }
+
+            // Live-update fallback NSMenu if open
+            self.openMenuQuotaHeaderItem?.title = self.quotaHeaderTitle(now: finishedAt)
+            self.openMenuQuotaActionItem?.title = "刷新 Gemini App 额度"
+            self.openMenuQuotaActionItem?.isEnabled = true
+            for profile in profiles {
+                if let item = self.openMenuProfileItems[profile.name] {
+                    let q = self.quotaByProfile[profile.name]
+                    item.title = self.formatQuotaRowTitle(profile: profile, quota: q)
+                    item.image = self.quotaDotImage(for: q)
+                }
+            }
+
+            if flashBannerOnFinish {
+                let parts = profiles.compactMap { p -> String? in
+                    guard let cur = self.quotaByProfile[p.name]?.currentPercent else { return nil }
+                    let label = self.accountDisplayPrefix(for: p)
+                    return "\(label) \(cur)%"
+                }
+                let banner = parts.isEmpty ? "额度已刷新" : parts.joined(separator: " · ")
+                self.showFlashBanner(channel: "2api", title: banner, duration: 3.0)
+            } else {
+                self.reloadStateAndUpdateUI()
+            }
+        }
+    }
 
     @objc private func clearHistory() {
         let empty = """

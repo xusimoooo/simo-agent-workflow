@@ -27,13 +27,13 @@
 - **自包含与迁移**：产出目录内资源用相对路径；若会话被移动到其他项目，须同步迁移本次会话创建的 `YYYY-MM-DD_<内容>/` 目录（细则见 `ai-env-ops` skill）。
 - **改完可直接点开看**：凡涉及网页、交互原型或前端效果改动，完成后主动备好本地预览服务（视频类需带 `Range` 分片支持）或可独立打开的本地入口，并在回复中直接给出可点击的 Markdown 链接（`[标题](http://...)` / `[文件](file:///...)`，不用纯反引号包住 URL）。
 
-## 分流与触发红线（`gemini-app` / `2api` · 双模自适应）
+## 分流与触发红线（`gemini-app` / `2api`）
 
 - **显式快捷触发**：含独立词 `gg`、`G老师`/`g老师`、`G大哥`/`g大哥`、`/gemini-app`、`@gemini-app`、`$gemini-app`、`丢给G` 或黏性全托管 → 派后台执行器（有 `gemini-app-run` 时走之，否则退回宿主 `delegate_task`）；含 `本地`/`直接改`/`本地做`/`本地完成`/`你自己做` → 强制本地执行；含独立词 `22` 或 `2api` → 强制由 `gemini-app2api` / `mcp-gemini-app` 承担核心检索、生图或推理。
-- **总优先级与默认分流**：能拆给 `2api` 或后台派发的任务默认优先外派。未强制本地时，预计改动 ≥2 个文件、单文件新增/重写 >50 行、独立功能/原型/测试/长排查优先外派后台；联网检索、重推理问答、纯文字生图（有 `2api-flow` 时走 Google Flow 2K，否则走 `mcp-gemini-app`）、改图（保留 Gemini App 通道）优先 `2api`。高风险疑难排障优先 `delegate_task` 派 `Codex`。`Pi` 宿主日常直出不套娃。
-- **双模执行与安全校验（私有全链路 vs 公开 `agy-gemini-app`）**：
-  - **私有底座就绪时**（本机存在 `gemini-app-run`、`account.py` 与 `gemini-app` skill）：调用前必须先读 `gemini-app` skill，每次 `2api` 请求前依次跑 `account.py` 与 `gemini-app status` 校验（仅用已批准小号，禁用受保护主号，不自猜换号）。
-  - **仅装公开插件时**（仅存在 `~/.gemini/config/plugins/agy-gemini-app` / `mcp-gemini-app`，无私有 `account.py` 与 `gemini-app-run`）：跳过私有脚本前置校验，`22` 直接调用 `mcp-gemini-app` 工具（若 T3 Code 当前未挂载该 MCP，先在确认后用 `t3_mcp_server_update` 注册 `npx -y mcp-gemini-app --profile antigravity`；若检测到 `termsAccepted: false`，先提示用户在 Antigravity 侧边栏 Gemini App 点一次接受条款），`gg` 降级走 `delegate_task`。
+- **总优先级与默认分流**：能拆给 `2api` 或后台派发的任务默认优先外派。未强制本地时，预计改动 ≥2 个文件、单文件新增/重写 >50 行、独立功能/原型/测试/长排查优先外派后台；联网检索、重推理问答、纯文字生图（已配 `~/.local/share/2api-flow/flow.config.json` 时走 Google Flow 2K，否则走 `mcp-gemini-app`）、改图（保留 Gemini App 通道）优先 `2api`。高风险疑难排障优先 `delegate_task` 派 `Codex`。`Pi` 宿主日常直出不套娃。
+- **执行前必读与安全校验**：
+  - **完整引擎就绪时**（`--profile full` 已安装 `gemini-app-run`、`gemini-app` Skill、`account.py` / `gemini-switch`）：调用前必须先读 `gemini-app` skill；每次 `2api` 请求前先核对已批准小号与 `~/.local/bin/gemini-app status`（禁用用户在 `~/.config/ai-channel-monitor/protected.json` 中配置的受保护主号，不自猜换号）。
+  - **仅装 `agy-gemini-app` 插件时**（如只执行 `--profile minimal`/`sync` + Antigravity 插件）：跳过 `account.py` 校验，`22` 直接调 `mcp-gemini-app` 工具（若 T3 Code 未挂载，先经确认用 `t3_mcp_server_update` 挂上 `~/.local/share/2api-flow/server.mjs` 或 `npx -y mcp-gemini-app --profile antigravity`；若检测到 `termsAccepted: false` 则提示在 Antigravity 或 AI 通道重新登录确认条款），`gg` 降级走 `delegate_task`。
   - 长会话（≥12–15 轮或传多图后）提醒 `/compact` 或 `/handoff`。
 
 ## 通道角标与 SSOT 维护

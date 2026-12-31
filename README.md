@@ -7,7 +7,7 @@
 2. **乱套了**：在 T3 Code、Antigravity、Codex、Pi 之间切来切去，规则和 Skill 拷贝多份很快分裂；
 3. **易越界**：修个小 bug 顺带改坏样式、或长对话压缩后失忆、产出文件平铺污染代码库。
 
-本仓库把这套已经在日常高强度使用中跑通的 **5 层管理架构** 拆解开源（已剥离个人路径、敏感账号与仍在打磨中的实验性视觉 Skill）：
+本仓库把这套已经在日常高强度使用中跑通的 **5 层管理架构** 完整开源（包含完整版刘海 HUD 账号面板与登录入口、`geminidock` + `22` / `2api-flow` 执行底座与 `apple-design` / `gemini-app` 等全套核心技能，仅去除作者本人的凭据与本地个人路径）：
 
 ---
 
@@ -30,7 +30,7 @@ flowchart TB
 | **2. 多通道分流与护栏** | [rules/routing-matrix.md](rules/routing-matrix.md) · [ai-routing.png](docs/assets/ai-routing.png) | 区分本地精修、后台外派与跨模型复核，并隔离受保护主号 |
 | **3. 跨客户端 SSOT 同步** | [sync/sync-ai-config](sync/sync-ai-config) · [skills/ai-env-ops](skills/ai-env-ops/SKILL.md) | 维护一份规则与 Skill 真源，自动软链对齐 4 个客户端 |
 | **4. 全局规则与分类归档** | [rules/AGENTS.md](rules/AGENTS.md) · [docs/workspace-archive.md](docs/workspace-archive.md) | 局部样式锁、2 轮止损、可观察生效验证、项目日期目录隔离 |
-| **5. 生命周期技能库** | [sharpen](skills/sharpen/SKILL.md) · [handoff](skills/handoff/SKILL.md) · [project-audit](skills/project-audit/SKILL.md) | 动工前加深、滚动交接、Auditor+Defender 双步项目体检 |
+| **5. 生命周期与专业技能库** | [gemini-app](skills/gemini-app/SKILL.md) · [apple-design](skills/apple-design/SKILL.md) · [sharpen](skills/sharpen/SKILL.md) · [handoff](skills/handoff/SKILL.md) · [project-audit](skills/project-audit/SKILL.md) | 后台派发、`2api`/Flow、Apple HIG 评审、动工前加深、滚动交接与双步体检 |
 
 ---
 
@@ -40,7 +40,7 @@ flowchart TB
 
 > 设计思路与 `state.json` 协议见 [docs/notch-hud-architecture.md](docs/notch-hud-architecture.md) · 纯显示端源码见 [hud/NotchHUD.swift](hud/NotchHUD.swift) · Hook 源码见 [hooks/channel_tracker.py](hooks/channel_tracker.py)
 
-本仓提供**已剥离私人账号逻辑、零第三方库依赖的纯开源版 `NotchHUD.swift`**，安装 `--profile full` 时会在 macOS 上现场编译为 `~/Applications/AIChannelHUD.app`（同时兼容 Hook `state.json` 与 T3 Code 本地只读 SQLite，非刘海屏自动退化为菜单栏圆点）：
+本仓提供**完整版零第三方库依赖 `NotchHUD.swift`**，安装 `--profile full` 时会在 macOS 上现场编译为 `~/Applications/AIChannelHUD.app`（同时兼容 Hook `state.json`、T3 Code 本地只读 SQLite、`2api` 多账号与 5h/周额度条、**内置 `+ 登录` OAuth 按钮与 Antigravity 在线账号一键纳管**，优先使用本机 `Apple Development` 证书签名以在 `--update` 更新后保持辅助功能授权不断）：
 
 - **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `后台 · my-app`、`T3 · 读文件`），右翼实时展示并发数与走表计时（`2路并行` / `T3·00:42`）；
 - **展开态（悬停/点击刘海）**：列出全部并发活跃任务（支持点击跳回对应 T3 线程）、最近通道流耗时与 4 通道图例。
@@ -80,16 +80,18 @@ flowchart TB
 
 ---
 
-### 5. 开箱即用 Agent Skills（4 个）
+### 5. 开箱即用 Agent Skills（6 个内置 + 可选外部设计技能）
 
 | Skill | 触发 / 用途 | 核心机制 |
 | :--- | :--- | :--- |
+| [gemini-app](skills/gemini-app/SKILL.md) | `gg` / `22` / Google Flow 规范 | 统一规范 `gemini-app-run`、`2api`、`2api-flow` 与 Pi 宿主不套娃策略 |
+| [apple-design](skills/apple-design/SKILL.md) | iOS / macOS / 跨端 UI 评审 | 完整 Apple HIG 规范索引与 Liquid Glass / 跨平台对照 |
 | [sharpen](skills/sharpen/SKILL.md) | `/sharpen` · 动工前深化需求 | 强迫先补齐“专家做法、一手原料、专用工具、外部客观验收标准”，确认前不动手 |
 | [handoff](skills/handoff/SKILL.md) | `/handoff` · 长对话交接 | 输出高密度交接单，区分“只输出代码块”与“固定路径滚动覆盖 `HANDOFF.md`” |
 | [project-audit](skills/project-audit/SKILL.md) | `/project-audit` · 项目瘦身 | **Auditor 找冗余 + Defender 反向举证**两步防误删，按收益×风险排序 |
 | [ai-env-ops](skills/ai-env-ops/SKILL.md) | SSOT 同步与目录迁移 | 规范跨客户端配置唯一真源与切换项目时的交付物同步迁移 |
 
-*(注：`rules/AGENTS.md` 原样保留了完整快捷口令与分流红线，并内置**双模自适应**：装有私有 `gemini-app-run` + `account.py` 时走完整私有链路；仅装开源 `agy-gemini-app` 时，`22` 自动走 `mcp-gemini-app`、`gg` 自动降级走 `delegate_task`。外部推荐配合的上游设计类开源 Skill：`apple-design`、`ui-closeups`、`ui-motion`，可通过 `npx skills` 单独按需安装。)*
+*(注：`--profile full` 默认一并安装 `geminidock`、`gemini-app-cli`、`mcp-gemini-app`、`gemini-switch` 与 `2api-flow`；加传 `--with-design-skills` 还会从上游自动克隆 `smmd999/ui-closeups` 与 `smmd999/ui-motion` 到 `~/.agents/skills/`。)*
 
 ---
 
@@ -105,8 +107,11 @@ flowchart TB
    # 先预演看写入路径（零改动）
    bash scripts/install.sh --profile full --dry-run
 
-   # 全家桶安装（规则 + 4 Skills + 多端 SSOT 同步 + Hook + 编译启动 Mac 刘海 HUD）
+   # 全家桶安装（规则 + 6 Skills + SSOT 同步 + gg/22/2api-flow + Hook + 完整版刘海 HUD）
    bash scripts/install.sh --profile full
+
+   # 如需顺便装上 ui-closeups / ui-motion：
+   # bash scripts/install.sh --profile full --with-design-skills
 
    # 只装其中几层时可选：
    # bash scripts/install.sh --profile minimal   # 仅规则 + Skills

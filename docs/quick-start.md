@@ -2,7 +2,7 @@
 
 本指南帮助你按需复用本仓库的 5 层 AI Agent 工作流，并在 **3 分钟内**完成本地配置。
 
-> **说明**：本仓库现已包含**去账号耦合的纯开源 macOS 刘海 HUD 源码（`hud/NotchHUD.swift`）**。运行 `--profile full` 时会在本地用 macOS 自带 `swiftc` 现场编译安装 `~/Applications/AIChannelHUD.app`（避免陌生下载触发 Gatekeeper 拦截）；若用 Linux 或未装 Xcode Command Line Tools，仍可通过文末的 SketchyBar / Raycast 模板消费 `state.json`。
+> **说明**：本仓库现已包含**完整版 macOS 刘海 HUD 源码（`hud/NotchHUD.swift`，含 `+ 登录` 入口、Antigravity 在线凭证一键纳管、`2api` 额度条）** 与完整执行引擎安装脚本（`geminidock` + `gemini-app-cli` + `mcp-gemini-app` + `gemini-switch` + `2api-flow`）。运行 `--profile full` 时会在本地编译安装全套工具与 `~/Applications/AIChannelHUD.app`（优先用本机 `Apple Development` 证书签名以在更新后保留辅助功能授权）；若用 Linux 或未装 Xcode Command Line Tools，仍可通过文末的 SketchyBar / Raycast 模板消费 `state.json`。
 
 ---
 
@@ -10,9 +10,9 @@
 
 | 档位 (`--profile`) | 安装内容 | 写入路径 | 适用人群 |
 | :--- | :--- | :--- | :--- |
-| **`minimal`**（默认） | `rules/AGENTS.md`、`rules/routing-matrix.md` + 全部 4 个 `skills/` | `~/.agents/skills/`<br>`~/.gemini/config/plugins/personal-rules/rules/` | 只想直接用完整规则（含分流红线）和 4 个开箱即用 Skill |
+| **`minimal`**（默认） | `rules/AGENTS.md`、`rules/routing-matrix.md` + 全部 6 个内置 `skills/` | `~/.agents/skills/`<br>`~/.gemini/config/plugins/personal-rules/rules/` | 只想直接用完整规则（含分流红线）和内置 Skill |
 | **`sync`** | `minimal` + `sync-ai-config` 并自动软链已安装的客户端 | 新增 `~/.local/bin/sync-ai-config` 及各客户端软链 | 同时使用 Codex / Pi / Claude Code / Antigravity / T3，想统一真源 |
-| **`full`** | `sync` + `channel_tracker.py`、`hooks.json` + 编译启动 `AIChannelHUD.app` | 新增 `hooks.json`、`hooks/`、`state.json` 与 `~/Applications/AIChannelHUD.app`（macOS） | 开箱即用 MacBook 刘海 HUD（无刘海自动退化菜单栏） |
+| **`full`** | `sync` + `gg` (`geminidock`) + `22` (`gemini-app-cli` / `mcp-gemini-app` / `gemini-switch` / `2api-flow`) + Hook + 编译启动完整版 `AIChannelHUD.app` | 新增 `~/.local/share/{geminidock,2api-flow}`、`~/.local/bin/{gemini-app-run,gemini-app,gemini-switch,2api-flow}`、`hooks/` 与 `~/Applications/AIChannelHUD.app` | 开箱即用完整全套工作流 + 刘海控制面板 |
 
 ### 环境前置要求
 - **操作系统**：macOS 或 Linux（`hooks/channel_tracker.py` 使用 POSIX `fcntl.flock` 文件锁，暂不支持原生 Windows）。
@@ -37,18 +37,17 @@ bash scripts/install.sh --profile full --dry-run
 bash scripts/install.sh --profile minimal   # 仅规则 + 技能
 # bash scripts/install.sh --profile sync    # 加上跨客户端 SSOT 同步
 # bash scripts/install.sh --profile full    # 再加上 Hook + 本地编译启动 AIChannelHUD.app（加 --no-launch 仅编译不自启）
-# bash scripts/install.sh --profile full --with-agy-gemini  # 同时装 Antigravity 侧边栏 Gemini App 插件
+# bash scripts/install.sh --profile full --with-design-skills  # 额外拉装 ui-closeups + ui-motion
+# bash scripts/install.sh --profile full --with-agy-gemini     # 同时装 Antigravity 侧边栏 Gemini App 插件
 ```
 
-### Antigravity / T3 Code 接入「Gemini App」开源通道（可选，自己登录账号即可）
-如果你使用 Antigravity 或希望在公开仓下直接走通 `22` / 联网检索 / 生图，可以加 `--with-agy-gemini`（或随时运行下方命令）安装开源插件 [`agy-gemini-app`](https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity)：
-```bash
-agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
-```
-1. **登录与确认条款**：重启 Antigravity 后，在左侧栏点 **Gemini App**，点击 **Sign in with Google** 登录并**点一次接受 Gemini 使用条款**（确保 `termsAccepted: true`），之后工具调用会自动同步进刘海 HUD。
-2. **如果你主要在 T3 Code 里使用**：`agy plugin install` 只把插件装进 Antigravity 自己，不会自动注册到 T3 Code 的 MCP。登录完条款后，在任意 T3 会话里说一句：
-   > *“用 `t3_mcp_server_update` 把 `mcp-gemini-app`（`npx -y mcp-gemini-app --profile antigravity`）接入当前 T3 环境。”*
-   接入后即可在 T3 Code 里直接用 `22` 口令触发（公开降级模式：`gg` 自动改走 `delegate_task`）。
+### 登录账号与联动 Antigravity / T3 Code MCP
+1. **在 AI 通道直接登录小号**：展开刘海面板或菜单栏，点击右上角 **`+ 登录`** 按钮即可直接打开浏览器完成 Google OAuth 登录并自动接受服务条款；若已在 Antigravity 侧边栏登录，刘海面板也会自动识别在线凭证，点一下即可一键纳管。
+2. **可选 · 主号防误消耗保护**：在终端运行 `~/.local/bin/gemini-switch protect 你的主号@gmail.com`（仅在本地 `~/.config/ai-channel-monitor/protected.json` 保存加盐哈希），之后切号与登录都会自动拦截主号。
+3. **可选 · 启用 Google Flow 2K 生图**：复制 `~/.local/share/2api-flow/flow.config.example.json` 为 `~/.local/share/2api-flow/flow.config.json` 填入你的账号邮箱与 Chrome Profile 名即可（未配置时自动走原生 Gemini App 生图）。
+4. **如果你使用 T3 Code**：在任意 T3 会话里让它用 `t3_mcp_server_update` 注册两个本地 MCP 即可跑通完整 `gg` + `22`：
+   - `gemini-app`：`python3 ~/.local/share/geminidock/mcp_server.py`
+   - `gemini-app2api`：`node ~/.local/share/2api-flow/server.mjs`（或 `npx -y mcp-gemini-app --profile antigravity`）
 
 ### 已有配置冲突与后续更新
 - **默认模式**：发现目标路径已有文件或目录时会自动跳过并打印 `[WARN]`，保护你的现有配置。

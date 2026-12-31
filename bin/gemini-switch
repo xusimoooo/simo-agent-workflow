@@ -1,0 +1,498 @@
+#!/usr/bin/env node
+/**
+ * Multi-account profile manager and switcher for mcp-gemini-app (2api), gemini-app-cli, and Pi.
+ * Stores isolated profile copies under ~/.gemini-accounts/<name>/ and swaps live regular files
+ * atomically with 0600 permissions (no symlinks, matching mcp-gemini-app safety checks).
+ */
+
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const HOME = os.homedir();
+const PROFILES_DIR = path.join(HOME, '.gemini-accounts');
+const MONITOR_CFG_DIR = path.join(HOME, '.config', 'ai-channel-monitor');
+const SELECTION_FILE = path.join(MONITOR_CFG_DIR, 'selection.json');
+const PROTECTED_FILE = path.join(MONITOR_CFG_DIR, 'protected.json');
+
+const LIVE_MCP_AUTH = process.env.GEMINI_MCP_AUTH_PATH
+  ? path.resolve(process.env.GEMINI_MCP_AUTH_PATH)
+  : path.join(HOME, '.gemini-app2api-mcp', 'auth.json');
+const LIVE_CLI_AUTH = path.join(
+  process.env.GEMINI_CLI_HOME
+    ? path.resolve(process.env.GEMINI_CLI_HOME)
+    : path.join(HOME, '.gemini-app2api-cli'),
+  'auth.json',
+);
+const LIVE_PI_AUTH = path.join(
+  process.env.PI_CODING_AGENT_DIR
+    ? path.resolve(process.env.PI_CODING_AGENT_DIR)
+    : path.join(HOME, '.pi', 'agent'),
+  'auth.json',
+);
+
+const CLI_AUTH_OWNER = 'gemini-app-cli';
+const PI_PROVIDER_KEY = 'gemini-app';
+const PI_CREDENTIAL_FIELDS = [
+  'type',
+  'refresh',
+  'access',
+  'expires',
+  'subscriptionTier',
+  'subscriptionRpc',
+];
+
+function ensureSecureDir(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dirPath, 0o700);
+}
+
+function assertNotSymlink(targetPath) {
+  const st = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st && st.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked credential path: ${targetPath}`);
+  }
+  return st;
+}
+
+function readJsonOrNull(filePath) {
+  const st = assertNotSymlink(filePath);
+  if (!st || !st.isFile()) return null;
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+function writeJsonAtomic(filePath, data) {
+  assertNotSymlink(filePath);
+  const dir = path.dirname(filePath);
+  ensureSecureDir(dir);
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`,
+  );
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(tmpPath, 0o600);
+  fs.renameSync(tmpPath, filePath);
+}
+
+function normalizeEmail(raw) {
+  const addr = String(raw || '').trim().toLowerCase();
+  if (!/^[a-z0-9_+.-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(addr)) {
+    throw new Error(`Invalid email address: ${raw}`);
+  }
+  const [user, domain] = addr.split('@');
+  const normal = domain === 'gmail.com' || domain === 'googlemail.com'
+    ? `${user.split('+')[0].replace(/\./g, '')}@gmail.com`
+    : addr;
+  return { addr, normal };
+}
+
+function assertNotProtected(email) {
+  if (!email) return;
+  const { normal } = normalizeEmail(email);
+  const policy = readJsonOrNull(PROTECTED_FILE);
+  if (!policy || !Array.isArray(policy.entries) || !policy.entries.length) return;
+  const salt = String(policy.salt || '');
+  const hash = crypto.createHash('sha256').update(salt + normal).digest('hex');
+  if (policy.entries.includes(hash)) {
+    throw new Error(`Refusing protected primary account: ${email}`);
+  }
+}
+
+function extractPiCredential(mcpCred) {
+  if (!mcpCred || typeof mcpCred !== 'object') return null;
+  if (typeof mcpCred.refresh !== 'string' || !mcpCred.refresh) return null;
+  const out = {};
+  for (const key of PI_CREDENTIAL_FIELDS) {
+    if (mcpCred[key] !== undefined && mcpCred[key] !== null) {
+      out[key] = mcpCred[key];
+    }
+  }
+  if (!out.type) out.type = 'oauth';
+  return out;
+}
+
+function extractCliCredential(mcpCred) {
+  if (!mcpCred || typeof mcpCred !== 'object') return null;
+  if (typeof mcpCred.refresh !== 'string' || !mcpCred.refresh) return null;
+  return {
+    ...mcpCred,
+    owner: CLI_AUTH_OWNER,
+  };
+}
+
+function sanitizeProfileName(raw) {
+  if (typeof raw !== 'string') return '';
+  let name = raw.trim().toLowerCase();
+  if (name.includes('@')) name = name.split('@')[0];
+  if (!/^[a-z0-9._-]+$/.test(name) || name === '.' || name === '..') {
+    throw new Error(`Invalid profile name "${raw}". Use letters, numbers, ".", "_", or "-".`);
+  }
+  return name;
+}
+
+function listProfiles() {
+  if (!fs.existsSync(PROFILES_DIR)) return [];
+  return fs
+    .readdirSync(PROFILES_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map((entry) => {
+      const dir = path.join(PROFILES_DIR, entry.name);
+      const mcpPath = path.join(dir, 'mcp-auth.json');
+      const piPath = path.join(dir, 'pi-auth.json');
+      const mcp = readJsonOrNull(mcpPath);
+      const pi = readJsonOrNull(piPath);
+      return {
+        name: entry.name,
+        dir,
+        mcpPath,
+        piPath,
+        mcp,
+        pi,
+        email: mcp?.accountEmail || null,
+        tier: mcp?.subscriptionTier || pi?.subscriptionTier || null,
+        refresh: mcp?.refresh || pi?.refresh || null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function resolveProfile(query) {
+  const profiles = listProfiles();
+  if (!profiles.length) {
+    throw new Error(`No saved profiles in ${PROFILES_DIR}. Run "gemini-switch login <name> --use" or "gemini-switch save <name>" first.`);
+  }
+  const q = query.trim().toLowerCase();
+  const qLocal = q.includes('@') ? q.split('@')[0] : q;
+
+  const exact = profiles.filter(
+    (p) => p.name.toLowerCase() === q || p.name.toLowerCase() === qLocal || p.email?.toLowerCase() === q,
+  );
+  if (exact.length === 1) return exact[0];
+
+  const partial = profiles.filter(
+    (p) => p.name.toLowerCase().includes(qLocal) || (p.email && p.email.toLowerCase().includes(q)),
+  );
+  if (partial.length === 1) return partial[0];
+  if (partial.length > 1) {
+    throw new Error(`Ambiguous profile "${query}". Matches: ${partial.map((p) => p.name).join(', ')}`);
+  }
+  throw new Error(`Profile "${query}" not found. Available: ${profiles.map((p) => p.name).join(', ')}`);
+}
+
+function readLiveState() {
+  const liveMcp = readJsonOrNull(LIVE_MCP_AUTH);
+  const liveCli = readJsonOrNull(LIVE_CLI_AUTH);
+  const livePiRoot = readJsonOrNull(LIVE_PI_AUTH);
+  const livePi = livePiRoot?.[PI_PROVIDER_KEY] || null;
+  return { liveMcp, liveCli, livePiRoot, livePi };
+}
+
+function findActiveProfile(profiles, liveMcp, livePi) {
+  if (liveMcp?.accountEmail) {
+    const byEmail = profiles.find((p) => p.email?.toLowerCase() === liveMcp.accountEmail.toLowerCase());
+    if (byEmail) return byEmail;
+  }
+  const liveRefresh = liveMcp?.refresh || livePi?.refresh;
+  if (liveRefresh) {
+    const byRefresh = profiles.find(
+      (p) => p.mcp?.refresh === liveRefresh || p.pi?.refresh === liveRefresh,
+    );
+    if (byRefresh) return byRefresh;
+  }
+  return null;
+}
+
+function syncDedicatedPiAgentDir(profileName, piCred) {
+  if (!piCred) return;
+  const dir = path.join(HOME, '.pi', `agent-${profileName}`);
+  if (!fs.existsSync(dir)) return;
+  const authPath = path.join(dir, 'auth.json');
+  const existing = readJsonOrNull(authPath) || {};
+  existing[PI_PROVIDER_KEY] = piCred;
+  writeJsonAtomic(authPath, existing);
+}
+
+function updateSelectionFile(profileName, email) {
+  const existing = readJsonOrNull(SELECTION_FILE) || { selected: '', approved: {} };
+  const approved = existing.approved && typeof existing.approved === 'object' ? existing.approved : {};
+  if (email) approved[profileName] = email.toLowerCase();
+  writeJsonAtomic(SELECTION_FILE, { selected: profileName, approved });
+}
+
+function saveCurrentToProfile(profileName) {
+  const name = sanitizeProfileName(profileName);
+  const { liveMcp, livePi } = readLiveState();
+  if (!liveMcp && !livePi) {
+    throw new Error('No active credentials found in 2api or Pi.');
+  }
+  if (liveMcp?.accountEmail) assertNotProtected(liveMcp.accountEmail);
+  const dir = path.join(PROFILES_DIR, name);
+  ensureSecureDir(PROFILES_DIR);
+  ensureSecureDir(dir);
+
+  if (liveMcp) {
+    writeJsonAtomic(path.join(dir, 'mcp-auth.json'), liveMcp);
+  }
+  const piMatchesMcp = Boolean(livePi && liveMcp && livePi.refresh && livePi.refresh === liveMcp.refresh);
+  const piToSave = (!liveMcp ? livePi : (piMatchesMcp ? livePi : extractPiCredential(liveMcp))) || extractPiCredential(liveMcp);
+  if (piToSave) {
+    writeJsonAtomic(path.join(dir, 'pi-auth.json'), piToSave);
+    syncDedicatedPiAgentDir(name, piToSave);
+  }
+  if (liveMcp?.accountEmail) {
+    updateSelectionFile(name, liveMcp.accountEmail);
+  }
+  return {
+    name,
+    dir,
+    email: liveMcp?.accountEmail || '(unknown)',
+    hasMcp: Boolean(liveMcp),
+    hasPi: Boolean(piToSave),
+  };
+}
+
+function syncActiveBeforeSwitch(profiles) {
+  const { liveMcp, livePi } = readLiveState();
+  const active = findActiveProfile(profiles, liveMcp, livePi);
+  if (!active) return null;
+  if (liveMcp && (!active.email || !liveMcp.accountEmail || active.email.toLowerCase() === liveMcp.accountEmail.toLowerCase())) {
+    writeJsonAtomic(active.mcpPath, liveMcp);
+  }
+  if (livePi && (!active.pi?.refresh || active.pi.refresh === livePi.refresh || active.mcp?.refresh === livePi.refresh)) {
+    writeJsonAtomic(active.piPath, livePi);
+  }
+  return active.name;
+}
+
+function activateProfile(targetQuery) {
+  const profiles = listProfiles();
+  const target = resolveProfile(targetQuery);
+  if (!target.mcp && !target.pi) {
+    throw new Error(`Profile "${target.name}" has neither mcp-auth.json nor pi-auth.json.`);
+  }
+  if (target.email) assertNotProtected(target.email);
+
+  const previous = syncActiveBeforeSwitch(profiles);
+
+  if (target.mcp) {
+    writeJsonAtomic(LIVE_MCP_AUTH, target.mcp);
+    if (LIVE_CLI_AUTH !== LIVE_MCP_AUTH) {
+      const cliCred = extractCliCredential(target.mcp);
+      if (cliCred) {
+        writeJsonAtomic(LIVE_CLI_AUTH, cliCred);
+      }
+    }
+  }
+
+  const piCred = target.pi || extractPiCredential(target.mcp);
+  if (piCred) {
+    const existingPiRoot = readJsonOrNull(LIVE_PI_AUTH) || {};
+    existingPiRoot[PI_PROVIDER_KEY] = piCred;
+    writeJsonAtomic(LIVE_PI_AUTH, existingPiRoot);
+  }
+
+  if (target.email) {
+    updateSelectionFile(target.name, target.email);
+  }
+
+  return { previous, target, hasPi: Boolean(piCred), hasMcp: Boolean(target.mcp), hasCli: Boolean(target.mcp) };
+}
+
+function resolveBin(name) {
+  const sibling = path.join(path.dirname(process.argv[1] || ''), name);
+  return fs.existsSync(sibling) ? sibling : name;
+}
+
+function loginProfile(rawName, args) {
+  const name = sanitizeProfileName(rawName);
+  const activate = args.includes('--use');
+  const passthrough = args.filter((a) => a === '--remote' || a === '--no-accept-terms' || a === '--accept-terms');
+
+  const dir = path.join(PROFILES_DIR, name);
+  ensureSecureDir(PROFILES_DIR);
+  ensureSecureDir(dir);
+  const stagedMcpPath = path.join(dir, 'mcp-auth.json');
+
+  console.log(`Starting isolated Google OAuth login for profile "${name}"...`);
+  const res = spawnSync(resolveBin('mcp-gemini-app'), ['login', ...passthrough], {
+    stdio: 'inherit',
+    env: { ...process.env, GEMINI_MCP_AUTH_PATH: stagedMcpPath },
+  });
+  if (res.status !== 0) {
+    process.exit(res.status ?? 1);
+  }
+
+  const mcpCred = readJsonOrNull(stagedMcpPath);
+  const piCred = extractPiCredential(mcpCred);
+  if (!mcpCred || !piCred) {
+    throw new Error(`Login completed, but ${stagedMcpPath} did not contain a valid OAuth credential.`);
+  }
+  if (mcpCred.accountEmail) {
+    try {
+      assertNotProtected(mcpCred.accountEmail);
+    } catch (err) {
+      fs.rmSync(stagedMcpPath, { force: true });
+      throw err;
+    }
+  }
+  writeJsonAtomic(path.join(dir, 'pi-auth.json'), piCred);
+  syncDedicatedPiAgentDir(name, piCred);
+
+  const email = mcpCred.accountEmail || '(email undetected)';
+  console.log(`Saved profile "${name}" (${email}, tier: ${mcpCred.subscriptionTier || 'unknown'})`);
+  if (activate) {
+    const switched = activateProfile(name);
+    console.log(`Switched active 2api & Pi account to "${switched.target.name}" (${switched.target.email || email}).`);
+  } else {
+    console.log(`Run "gemini-switch use ${name}" when ready to activate it.`);
+  }
+}
+
+function protectAccount(rawEmail) {
+  const { addr, normal } = normalizeEmail(rawEmail);
+  const existing = readJsonOrNull(PROTECTED_FILE) || { salt: crypto.randomBytes(16).toString('hex'), entries: [] };
+  const salt = existing.salt || crypto.randomBytes(16).toString('hex');
+  const entries = Array.isArray(existing.entries) ? [...existing.entries] : [];
+  const digest = crypto.createHash('sha256').update(salt + normal).digest('hex');
+  if (!entries.includes(digest)) entries.push(digest);
+  writeJsonAtomic(PROTECTED_FILE, { salt, entries });
+  console.log(`Protected primary account ${addr} (stored salted SHA-256 of ${normal} in ${PROTECTED_FILE}).`);
+}
+
+function formatExpiry(ms) {
+  if (!Number.isFinite(ms)) return 'n/a';
+  return new Date(ms).toISOString();
+}
+
+function printStatus() {
+  const profiles = listProfiles();
+  const { liveMcp, liveCli, livePi } = readLiveState();
+  const activeMcpProfile = liveMcp ? findActiveProfile(profiles, liveMcp, null) : null;
+  const activeCliProfile = liveCli ? findActiveProfile(profiles, liveCli, null) : null;
+  const activePiProfile = livePi ? findActiveProfile(profiles, null, livePi) : null;
+
+  console.log('Active Accounts:');
+  console.log(
+    `  2api / MCP : ${liveMcp?.accountEmail || 'not signed in'}` +
+      (liveMcp?.subscriptionTier ? ` (${liveMcp.subscriptionTier})` : '') +
+      (activeMcpProfile ? ` [profile: ${activeMcpProfile.name}]` : ''),
+  );
+  console.log(
+    `  CLI        : ${liveCli?.accountEmail || 'not signed in'}` +
+      (liveCli?.subscriptionTier ? ` (${liveCli.subscriptionTier})` : '') +
+      (activeCliProfile ? ` [profile: ${activeCliProfile.name}]` : ''),
+  );
+  console.log(
+    `  Pi         : ${activePiProfile ? `${activePiProfile.email || activePiProfile.name} [profile: ${activePiProfile.name}]` : livePi ? 'signed in (unsaved profile)' : 'not signed in'}` +
+      (livePi?.subscriptionTier ? ` (${livePi.subscriptionTier})` : '') +
+      (livePi?.expires ? `, token expires ${formatExpiry(livePi.expires)}` : ''),
+  );
+
+  console.log(`\nSaved Profiles (${PROFILES_DIR}):`);
+  if (!profiles.length) {
+    console.log('  (none yet — run "gemini-switch login <name> --use" or "gemini-switch save <name>")');
+    return;
+  }
+  for (const p of profiles) {
+    const marks = [];
+    if (activeMcpProfile?.name === p.name) marks.push('2api');
+    if (activeCliProfile?.name === p.name) marks.push('CLI');
+    if (activePiProfile?.name === p.name) marks.push('Pi');
+    const tag = marks.length ? ` *active(${marks.join('+')})` : '';
+    const email = p.email || '(email unknown)';
+    const tier = p.tier || 'unknown';
+    console.log(`  - ${p.name}: ${email} [${tier}]${tag}`);
+  }
+}
+
+function printHelp() {
+  console.log(`gemini-switch — Switch Google Gemini App accounts for 2api (MCP/CLI) and Pi
+
+Usage:
+  gemini-switch [status]                 Show active 2api & Pi accounts and saved profiles
+  gemini-switch use <name>               Switch both 2api and Pi to a saved profile
+  gemini-switch approve <name> <email>   Approve a saved profile & activate it
+  gemini-switch <name>                   Shorthand for "gemini-switch use <name>"
+  gemini-switch save <name>              Save current live 2api & Pi credentials as <name>
+  gemini-switch login <name> [--use]     Sign in a new account cleanly without touching live auth
+                                         (also accepts --remote, --no-accept-terms)
+  gemini-switch protect <email>          Add a primary email to ~/.config/ai-channel-monitor/protected.json
+  gemini-switch quota                    Print active account and remaining quota via gemini-app`);
+}
+
+function runUseCommand(target) {
+  const res = activateProfile(target);
+  console.log(
+    `Switched to "${res.target.name}" (${res.target.email || 'unknown'}, tier: ${res.target.tier || 'unknown'})` +
+      (res.previous && res.previous !== res.target.name ? ` [saved outgoing "${res.previous}"]` : ''),
+  );
+  console.log('Note: In Antigravity Gemini App sidebar click Refresh; in T3 Code open a new Pi thread if one is already running.');
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const cmd = args[0];
+
+  if (!cmd || cmd === 'status' || cmd === 'list') {
+    printStatus();
+    return;
+  }
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    printHelp();
+    return;
+  }
+  if (cmd === 'save') {
+    const name = args[1];
+    if (!name) throw new Error('Usage: gemini-switch save <name>');
+    const res = saveCurrentToProfile(name);
+    console.log(`Saved "${res.name}" (${res.email}) to ${res.dir} [mcp=${res.hasMcp}, pi=${res.hasPi}]`);
+    return;
+  }
+  if (cmd === 'login') {
+    const name = args[1];
+    if (!name || name.startsWith('-')) throw new Error('Usage: gemini-switch login <name> [--use] [--remote]');
+    loginProfile(name, args.slice(2));
+    return;
+  }
+  if (cmd === 'protect') {
+    const email = args[1];
+    if (!email) throw new Error('Usage: gemini-switch protect <email>');
+    protectAccount(email);
+    return;
+  }
+  if (cmd === 'approve') {
+    const [, name, email] = args;
+    if (!name || !email) throw new Error('Usage: gemini-switch approve <name> <email>');
+    const target = resolveProfile(name);
+    if (target.email?.toLowerCase() !== email.toLowerCase()) {
+      throw new Error(`Profile "${name}" email mismatch: ${target.email || 'none'} != ${email}`);
+    }
+    assertNotProtected(email);
+    updateSelectionFile(target.name, email);
+    runUseCommand(target.name);
+    return;
+  }
+  if (cmd === 'use' || cmd === 'switch') {
+    const target = args[1];
+    if (!target) throw new Error('Usage: gemini-switch use <name>');
+    runUseCommand(target);
+    return;
+  }
+  if (cmd === 'quota') {
+    printStatus();
+    console.log('');
+    const res = spawnSync(resolveBin('gemini-app'), ['quota'], { stdio: 'inherit' });
+    process.exit(res.status ?? 0);
+  }
+
+  runUseCommand(cmd);
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
+}

@@ -13,6 +13,8 @@ FORCE=0
 UPDATE=0
 NO_LAUNCH=0
 WITH_AGY_GEMINI=0
+WITH_DESIGN_SKILLS=0
+SKIP_ENGINES=0
 TIMESTAMP="$(date +"%Y%m%d-%H%M%S")"
 
 STATE_BASE="${HOME}/.local/state/simo-agent-workflow"
@@ -37,9 +39,11 @@ Options:
   --profile <minimal|sync|full>  Installation tier (default: minimal)
                                    minimal : Install AGENTS.md baseline + Agent Skills
                                    sync    : minimal + install sync-ai-config & link clients
-                                   full    : sync + install channel_tracker.py, hooks.json & build AIChannelHUD.app (macOS)
-  --update                       Pull latest repo & update Skills/sync/Hooks/Notch HUD (keeps your AGENTS.md)
+                                   full    : sync + install gg (geminidock), 22 (gemini-app-cli / mcp-gemini-app / 2api-flow / gemini-switch), Hooks & full AIChannelHUD.app
+  --update                       Pull latest repo & update Skills/sync/Engines/Hooks/Notch HUD (keeps your AGENTS.md)
   --with-agy-gemini              Also install optional agy-gemini-app Antigravity sidebar plugin (needs agy CLI)
+  --with-design-skills           Also clone/update upstream ui-closeups & ui-motion skills into ~/.agents/skills/
+  --skip-engines                 In --profile full, only build Hooks + Notch HUD (skip geminidock / npm / 2api-flow)
   --no-launch                    Build AIChannelHUD.app without opening it automatically
   --dry-run                      Preview planned actions without modifying any files
   --force                        Backup existing target files/dirs (including AGENTS.md) and replace them
@@ -48,7 +52,7 @@ Options:
 Examples:
   bash scripts/install.sh --profile full --dry-run
   bash scripts/install.sh --profile sync
-  bash scripts/install.sh --profile full --with-agy-gemini
+  bash scripts/install.sh --profile full --with-agy-gemini --with-design-skills
   bash scripts/install.sh --profile full --update
 EOF
 }
@@ -106,6 +110,14 @@ while [[ $# -gt 0 ]]; do
       WITH_AGY_GEMINI=1
       shift
       ;;
+    --with-design-skills)
+      WITH_DESIGN_SKILLS=1
+      shift
+      ;;
+    --skip-engines)
+      SKIP_ENGINES=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -151,9 +163,15 @@ backup_path() {
     log_plan "backup ${target} -> ${dest}"
   else
     mkdir -p "$(dirname "${dest}")"
-    cp -a "${target}" "${dest}"
-    BACKED_UP_ITEMS+=("${target} -> ${dest}")
-    log_info "Backed up: ${target} -> ${dest}"
+    if [[ "${target}" == *.app && -d "${target}" ]]; then
+      tar -czf "${dest}.tar.gz" -C "$(dirname "${target}")" "$(basename "${target}")"
+      BACKED_UP_ITEMS+=("${target} -> ${dest}.tar.gz")
+      log_info "Backed up app bundle (tarred to avoid LaunchServices duplicates): ${target} -> ${dest}.tar.gz"
+    else
+      cp -a "${target}" "${dest}"
+      BACKED_UP_ITEMS+=("${target} -> ${dest}")
+      log_info "Backed up: ${target} -> ${dest}"
+    fi
   fi
 }
 
@@ -251,6 +269,32 @@ install_minimal() {
     name="$(basename "${skill_path}")"
     install_dir "${skill_path}" "${SKILLS_SSOT_DIR}/${name}"
   done
+
+  if [[ "${WITH_DESIGN_SKILLS}" -eq 1 ]]; then
+    install_design_skills_upstream
+  fi
+}
+
+install_design_skills_upstream() {
+  if ! command -v git >/dev/null 2>&1; then
+    log_warn "git not found; skipping --with-design-skills."
+    return 0
+  fi
+  local pair
+  for pair in "ui-closeups|https://github.com/smmd999/ui-closeups.git" "ui-motion|https://github.com/smmd999/ui-motion.git"; do
+    local name="${pair%%|*}"
+    local repo_url="${pair#*|}"
+    local dst="${SKILLS_SSOT_DIR}/${name}"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log_plan "clone/update ${repo_url} -> ${dst}"
+    elif [[ -d "${dst}/.git" ]]; then
+      log_info "Updating external skill ${name}..."
+      git -C "${dst}" pull --ff-only >/dev/null 2>&1 || log_warn "Could not fast-forward ${name}; keeping existing checkout."
+    elif [[ ! -e "${dst}" ]]; then
+      log_info "Cloning ${repo_url} -> ${dst}..."
+      git clone --depth 1 "${repo_url}" "${dst}" || log_warn "Failed to clone ${repo_url}"
+    fi
+  done
 }
 
 install_sync() {
@@ -339,12 +383,95 @@ EOF
   rm -f "${tmp_json}"
 }
 
+install_engines() {
+  if [[ "${SKIP_ENGINES}" -eq 1 ]]; then
+    log_info "Skipping execution engines (--skip-engines)."
+    return 0
+  fi
+
+  log_info "=== Step 3a/full: gg (geminidock) & 22 (gemini-app-cli / mcp-gemini-app / gemini-switch / 2api-flow) ==="
+
+  if [[ -f "${REPO_DIR}/bin/gemini-switch" ]]; then
+    install_file "${REPO_DIR}/bin/gemini-switch" "${BIN_DIR}/gemini-switch" 0755 1
+  fi
+
+  local node_bin=""
+  node_bin="$(find_node || true)"
+  if [[ -n "${node_bin}" ]]; then
+    local node_prefix="${HOME}/.local/opt/node"
+    local npm_bin=""
+    if command -v npm >/dev/null 2>&1; then
+      npm_bin="$(command -v npm)"
+    elif [[ -x "$(dirname "${node_bin}")/npm" ]]; then
+      npm_bin="$(dirname "${node_bin}")/npm"
+    fi
+
+    if [[ -n "${npm_bin}" ]]; then
+      if [[ "${DRY_RUN}" -eq 1 ]]; then
+        log_plan "ensure npm packages mcp-gemini-app & gemini-app-cli under ${node_prefix} and link into ${BIN_DIR}"
+      else
+        if [[ ! -x "${BIN_DIR}/mcp-gemini-app" || ! -x "${BIN_DIR}/gemini-app" || "${UPDATE}" -eq 1 ]]; then
+          ensure_dir "${node_prefix}"
+          ensure_dir "${BIN_DIR}"
+          log_info "Installing/updating mcp-gemini-app & gemini-app-cli..."
+          "${npm_bin}" install -g --prefix "${node_prefix}" mcp-gemini-app gemini-app-cli >/dev/null
+          for b in mcp-gemini-app gemini-app gemini-app-cli; do
+            if [[ -x "${node_prefix}/bin/${b}" ]]; then
+              ln -sfn "${node_prefix}/bin/${b}" "${BIN_DIR}/${b}"
+            fi
+          done
+        fi
+        ln -sfn "${node_bin}" "${BIN_DIR}/node" 2>/dev/null || true
+      fi
+    else
+      log_warn "npm not found; install mcp-gemini-app and gemini-app-cli manually if not already present."
+    fi
+  fi
+
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    local gd_dir="${HOME}/.local/share/geminidock"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log_plan "install/update geminidock (gg: gemini-app-run / geminidock) -> ${gd_dir}"
+    else
+      if [[ ! -d "${gd_dir}" ]] && command -v git >/dev/null 2>&1; then
+        log_info "Cloning geminidock (https://github.com/hejingzhouai/geminidock.git)..."
+        if git clone --depth 1 https://github.com/hejingzhouai/geminidock.git "${gd_dir}"; then
+          bash "${gd_dir}/install.sh" || log_warn "geminidock install.sh exited non-zero; check Gemini.app & Swift CLT."
+        else
+          log_warn "Failed to clone geminidock."
+        fi
+      elif [[ -d "${gd_dir}/.git" && "${UPDATE}" -eq 1 ]] && command -v git >/dev/null 2>&1; then
+        log_info "Updating geminidock..."
+        git -C "${gd_dir}" pull --ff-only >/dev/null 2>&1 || true
+        [[ -x "${gd_dir}/install.sh" ]] && bash "${gd_dir}/install.sh" || true
+      elif [[ -x "${gd_dir}/install.sh" && ( ! -x "${BIN_DIR}/gemini-app-run" || "${FORCE}" -eq 1 ) ]]; then
+        bash "${gd_dir}/install.sh" || true
+      fi
+    fi
+
+    if [[ -d "${REPO_DIR}/extras/2api-flow" ]] && command -v swiftc >/dev/null 2>&1; then
+      if [[ "${DRY_RUN}" -eq 1 ]]; then
+        log_plan "build & install 2api-flow -> ${HOME}/.local/share/2api-flow & ${BIN_DIR}/2api-flow"
+      else
+        log_info "Building & installing 2api-flow..."
+        local clt_sdk="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+        if [[ -z "${SDKROOT:-}" && -d "${clt_sdk}" ]]; then
+          export SDKROOT="${clt_sdk}"
+        fi
+        bash "${REPO_DIR}/extras/2api-flow/install.sh" || log_warn "2api-flow install exited non-zero."
+      fi
+    fi
+  fi
+}
+
 install_full() {
-  log_info "=== Step 3/full: Lifecycle Hook & state.json tracker ==="
+  log_info "=== Step 3/full: Engines, Lifecycle Hook & Full Notch HUD ==="
   if ! command -v python3 >/dev/null 2>&1; then
     log_err "Python 3 is required for profile 'full', but 'python3' was not found in PATH."
     exit 1
   fi
+
+  install_engines
 
   install_file "${REPO_DIR}/hooks/channel_tracker.py" "${HOOKS_TARGET_DIR}/channel_tracker.py" 0755
   write_hooks_json
@@ -366,9 +493,26 @@ install_full() {
   install_notch_hud_app
 }
 
+resolve_codesign_identity() {
+  if [[ -n "${AICM_SIGN_IDENTITY:-}" ]]; then
+    printf '%s\n' "${AICM_SIGN_IDENTITY}"
+    return 0
+  fi
+  if command -v security >/dev/null 2>&1; then
+    local found=""
+    found="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*\([0-9A-F]\{40\}\) "\(Apple Development\|Developer ID Application\):[^"]*".*/\1/p' | head -n 1 || true)"
+    if [[ -n "${found}" ]]; then
+      printf '%s\n' "${found}"
+      return 0
+    fi
+  fi
+  printf '%s\n' "-"
+}
+
 install_notch_hud_app() {
   local hud_src="${REPO_DIR}/hud/NotchHUD.swift"
   local icon_src="${REPO_DIR}/hud/generate_icon.swift"
+  local res_src="${REPO_DIR}/hud/resources"
   if [[ ! -f "${hud_src}" ]]; then
     log_warn "hud/NotchHUD.swift not found; skipping Notch HUD app build."
     return 0
@@ -394,12 +538,15 @@ install_notch_hud_app() {
     if [[ -e "${HUD_APP_DIR}" ]]; then
       backup_path "${HUD_APP_DIR}"
     fi
-    log_plan "compile hud/NotchHUD.swift -> ${HUD_APP_DIR}"
+    log_plan "compile hud/NotchHUD.swift + bundle HUD resources -> ${HUD_APP_DIR}"
     if [[ "${NO_LAUNCH}" -ne 1 ]]; then
       log_plan "launch: open ${HUD_APP_DIR}"
     fi
     return 0
   fi
+
+  local sign_id
+  sign_id="$(resolve_codesign_identity)"
 
   if [[ -e "${HUD_APP_DIR}" ]]; then
     backup_path "${HUD_APP_DIR}"
@@ -408,6 +555,11 @@ install_notch_hud_app() {
       sleep 0.3
     fi
     rm -rf "${HUD_APP_DIR}"
+  fi
+
+  local lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "${lsreg}" && -d "${HOME}/.Trash/AIChannelHUD.app" ]]; then
+    "${lsreg}" -u "${HOME}/.Trash/AIChannelHUD.app" >/dev/null 2>&1 || true
   fi
 
   local arch
@@ -430,6 +582,18 @@ install_notch_hud_app() {
     local iconset="${stage_dir}/AppIcon.iconset"
     /usr/bin/swift "${icon_src}" "${iconset}" >/dev/null
     iconutil -c icns "${iconset}" -o "${app_tmp}/Contents/Resources/AppIcon.icns"
+  fi
+
+  cp "${REPO_DIR}/hooks/channel_tracker.py" "${app_tmp}/Contents/Resources/channel_tracker.py"
+  chmod 0755 "${app_tmp}/Contents/Resources/channel_tracker.py"
+  cp "${REPO_DIR}/hooks/hooks.json" "${app_tmp}/Contents/Resources/hooks.json"
+  if [[ -d "${res_src}" ]]; then
+    for f in account.py login.mjs protected.json gemini-switch gemini-app; do
+      if [[ -f "${res_src}/${f}" ]]; then
+        cp "${res_src}/${f}" "${app_tmp}/Contents/Resources/${f}"
+      fi
+    done
+    chmod 0755 "${app_tmp}/Contents/Resources/account.py" "${app_tmp}/Contents/Resources/gemini-switch" "${app_tmp}/Contents/Resources/gemini-app" 2>/dev/null || true
   fi
 
   cat >"${app_tmp}/Contents/Info.plist" <<'PLIST'
@@ -466,7 +630,16 @@ install_notch_hud_app() {
 PLIST
 
   if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "${app_tmp}" >/dev/null 2>&1 || true
+    if [[ "${sign_id}" == "-" ]]; then
+      codesign --force --deep --sign - "${app_tmp}" >/dev/null 2>&1 || true
+      log_warn "Signed AIChannelHUD.app with ad-hoc signature (-); if Accessibility stops working after an update, click the HUD yellow banner to reset & re-grant."
+    else
+      if codesign --force --deep --sign "${sign_id}" "${app_tmp}" >/dev/null 2>&1; then
+        log_info "Signed AIChannelHUD.app with persistent identity: ${sign_id} (preserves Accessibility TCC across updates)"
+      else
+        codesign --force --deep --sign - "${app_tmp}" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 
   ensure_dir "$(dirname "${HUD_APP_DIR}")"
