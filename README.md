@@ -97,13 +97,21 @@ flowchart TB
 
 ## 三、快速复用
 
-1. **只安装 Skills（兼容 `skills` CLI）**：
+> 完整分层教程、手工安装退路与 `state.json` 消费端示例（Raycast / SketchyBar / SwiftUI）见 **[docs/quick-start.md](docs/quick-start.md)**。
+
+1. **按需一键安装（推荐，支持 `--dry-run` 预演与自动备份，默认不覆盖已有配置）**：
+   ```bash
+   gh repo clone xusimoooo/simo-agent-workflow
+   cd simo-agent-workflow
+
+   bash scripts/install.sh --profile full --dry-run   # 先预演
+   bash scripts/install.sh --profile minimal          # 仅规则 + Skills
+   # bash scripts/install.sh --profile sync           # 加上跨端 SSOT 同步
+   # bash scripts/install.sh --profile full           # 加上 Hook 状态追踪（输出 state.json）
+   ```
+2. **如果只想安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook）**：
    ```bash
    npx skills add xusimoooo/simo-agent-workflow -g
    ```
-2. **启用多端 SSOT 同步巡检**：
-   ```bash
-   node sync/sync-ai-config --check
-   ```
-3. **接入生命周期 Hook（供任意状态栏 / 刘海 HUD 消费 `state.json`）**：
-   将 `hooks/hooks.json` 与 `hooks/channel_tracker.py` 放入你的插件目录并确保 Python 3 可用，状态将实时写入 `~/.local/state/ai-channel-monitor/state.json`。
+
+*(说明：本仓库提供 Hook 状态采集与 `state.json` 协议，不含编译好的 macOS 刘海 HUD 二进制 App；可按 [docs/quick-start.md](docs/quick-start.md) 快速接入 SketchyBar、Raycast 或自建 SwiftUI 浮窗。)*
