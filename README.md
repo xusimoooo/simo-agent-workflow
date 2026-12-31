@@ -42,20 +42,18 @@ flowchart TB
 
 为了让多 Agent 并发状态**无需切窗口即可一眼感知**，底层由 [hooks.json](hooks/hooks.json) 挂载 `PreInvocation` / `PostInvocation` / `PreToolUse` / `PostToolUse` / `Stop` 五个生命周期钩子，统一写入 `~/.local/state/ai-channel-monitor/state.json`，再由原生 macOS 刘海 HUD 消费渲染：
 
-- **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `T3 · 读文件`、`G槽 · 项目名`），右翼实时走表计时（`25s` / `01:14`）；
-- **展开态（悬停/点击刘海）**：列出全部并发活跃任务、排队任务、对应线程标题与最近 10 条历史调用耗时。
+- **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `G槽 · my-app`、`T3 · 读文件`），右翼实时展示并发数与走表计时（`2 并发` / `00:42`）；
+- **展开态（悬停/点击刘海）**：列出全部并发活跃任务、排队任务、最近通道流耗时与受控账户额度条。
 
-<!-- TODO: 放入 2 张实机截图（刘海收起态 & 展开态）后取消下方注释 -->
-<!--
-![刘海收起态](docs/assets/notch-idle.png)
-![刘海展开态](docs/assets/notch-expanded.png)
--->
+| 收起双耳翼（实时通道 + 计时） | 展开态（多 Agent 并发 + 历史流） |
+| :---: | :---: |
+| ![刘海收起双耳翼状态](docs/assets/notch-active.png) | ![刘海展开面板状态](docs/assets/notch-expanded.png) |
 
 ---
 
 ### 2. 多模型智能分流决策
 
-> 完整路由矩阵与安全护栏见 [rules/routing-matrix.md](rules/routing-matrix.md) · 配套后台派发器开源项目：[xusimoooo/geminidock](https://github.com/xusimoooo/geminidock)
+> 完整路由矩阵与安全护栏见 [rules/routing-matrix.md](rules/routing-matrix.md) · 配套后台派发器：`GeminiDock`（本地独立客户端任务调度器，私有仓库）
 
 ![AI 智能分流决策图](docs/assets/ai-routing.png)
 

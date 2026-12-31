@@ -1,6 +1,6 @@
 # 多通道智能分流矩阵（Routing & Guardrails）
 
-> 配套决策图见 [../docs/assets/ai-routing.png](../docs/assets/ai-routing.png) · 后台独立客户端执行器见 [xusimoooo/geminidock](https://github.com/xusimoooo/geminidock)
+> 配套决策图见 [../docs/assets/ai-routing.png](../docs/assets/ai-routing.png) · 后台独立客户端执行器：`GeminiDock`（按任务书文件 + 会话槽位驱动，私有仓库）
 
 ## 1. 为什么做任务分流？
 
