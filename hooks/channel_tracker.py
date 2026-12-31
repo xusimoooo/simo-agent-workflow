@@ -10,6 +10,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 STATE_DIR = Path.home() / ".local" / "state" / "ai-channel-monitor"
@@ -17,6 +18,8 @@ STATE_FILE = STATE_DIR / "state.json"
 LOCK_FILE = STATE_DIR / "state.lock"
 T3_DB_FILE = Path.home() / ".t3" / "userdata" / "statev2.sqlite"
 T3_CLIENT_SETTINGS = Path.home() / ".t3" / "userdata" / "client-settings.json"
+T3_SETTINGS_FILE = Path.home() / ".t3" / "userdata" / "settings.json"
+T3_ENV_ID_FILE = Path.home() / ".t3" / "userdata" / "environment-id"
 
 CHANNEL_META = {
     "2api": {"label": "2API", "fullName": "gemini-app2api", "priority": 30},
@@ -90,9 +93,85 @@ def _normalize_project_title(title: str, lang: str | None = None) -> str:
     return clean
 
 
-def _lookup_t3_meta(conv_id: str, raw_path: str) -> tuple[str, str]:
+def _resolve_thread_group_name(
+    conn: sqlite3.Connection,
+    own_group: str,
+    parent_id: str,
+    root_id: str,
+    is_side_chat: bool,
+    rel_to_parent: str,
+) -> str:
+    """Resolve sidebar group name, inheriting from ancestor for hidden side chats and subagents."""
+    if own_group:
+        return own_group
+    # Side chats and subagents inherit their parent thread's group in T3's sidebar
+    # even though T3 leaves $.group null on the child thread row itself.
+    if not (is_side_chat or rel_to_parent == "subagent"):
+        return ""
+
+    seen: set[str] = set()
+    queue: list[str] = []
+    for tid in (parent_id, root_id):
+        if tid and tid not in queue:
+            queue.append(tid)
+
+    hops = 0
+    while queue and hops < 8:
+        cur_id = queue.pop(0)
+        if cur_id in seen:
+            continue
+        seen.add(cur_id)
+        hops += 1
+        anc = conn.execute(
+            """
+            SELECT
+                TRIM(IFNULL(json_extract(payload_json, '$.group.name'), '')),
+                TRIM(IFNULL(json_extract(payload_json, '$.lineage.parentThreadId'), '')),
+                TRIM(IFNULL(json_extract(payload_json, '$.lineage.rootThreadId'), ''))
+            FROM orchestration_v2_projection_threads
+            WHERE thread_id = ? AND deleted_at IS NULL
+            LIMIT 1
+            """,
+            (cur_id,),
+        ).fetchone()
+        if not anc:
+            continue
+        anc_group = str(anc[0] or "").strip()
+        if anc_group:
+            return anc_group
+        next_parent = str(anc[1] or "").strip()
+        next_root = str(anc[2] or "").strip()
+        if next_parent and next_parent not in seen and next_parent not in queue:
+            queue.insert(0, next_parent)
+        if next_root and next_root not in seen and next_root not in queue:
+            queue.append(next_root)
+    return ""
+
+
+def _t3_environment_id() -> str:
+    try:
+        if T3_ENV_ID_FILE.is_file():
+            return T3_ENV_ID_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_iso_epoch(raw: str) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        return datetime.fromisoformat(text).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _lookup_t3_details(conv_id: str, raw_path: str) -> tuple[str, str, str, str, str]:
     if not T3_DB_FILE.is_file():
-        return "", ""
+        return "", "", "", "", ""
     lang = _t3_ui_language()
     try:
         conn = sqlite3.connect(f"file:{T3_DB_FILE}?mode=ro", uri=True, timeout=0.05)
@@ -101,23 +180,46 @@ def _lookup_t3_meta(conv_id: str, raw_path: str) -> tuple[str, str]:
                 row = conn.execute(
                     """
                     SELECT
-                        COALESCE(NULLIF(TRIM(json_extract(t.payload_json, '$.group.name')), ''), p.title),
-                        t.title
+                        TRIM(IFNULL(json_extract(t.payload_json, '$.group.name'), '')),
+                        p.title,
+                        t.title,
+                        TRIM(IFNULL(json_extract(t.payload_json, '$.lineage.parentThreadId'), '')),
+                        TRIM(IFNULL(json_extract(t.payload_json, '$.lineage.rootThreadId'), '')),
+                        IFNULL(json_extract(t.payload_json, '$.lineage.sideChat'), 0),
+                        TRIM(IFNULL(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '')),
+                        t.thread_id,
+                        TRIM(IFNULL(pt.owner_node_id, '')),
+                        TRIM(IFNULL(json_extract(t.payload_json, '$.environmentId'), '')),
+                        TRIM(IFNULL(pt.provider, ''))
                     FROM orchestration_v2_projection_provider_threads pt
                     JOIN orchestration_v2_projection_threads t ON pt.thread_id = t.thread_id
                     LEFT JOIN projection_projects p ON t.project_id = p.project_id
                     WHERE pt.provider_thread_id LIKE '%' || ? || '%'
                        OR json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') = ?
-                    ORDER BY pt.updated_at DESC
+                       OR pt.thread_id = ?
+                    ORDER BY t.deleted_at IS NULL DESC,
+                             CASE WHEN pt.status = 'active' THEN 0 ELSE 1 END,
+                             pt.updated_at DESC
                     LIMIT 1
                     """,
-                    (conv_id, conv_id),
+                    (conv_id, conv_id, conv_id),
                 ).fetchone()
                 if row:
-                    proj = _normalize_project_title(str(row[0] or ""), lang)
-                    thread_t = _truncate_text(str(row[1] or ""), 32)
-                    if proj or thread_t:
-                        return proj, thread_t
+                    group_name = _resolve_thread_group_name(
+                        conn,
+                        own_group=str(row[0] or "").strip(),
+                        parent_id=str(row[3] or "").strip(),
+                        root_id=str(row[4] or "").strip(),
+                        is_side_chat=bool(row[5]),
+                        rel_to_parent=str(row[6] or "").strip(),
+                    )
+                    proj = _normalize_project_title(group_name or str(row[1] or ""), lang)
+                    thread_t = _truncate_text(str(row[2] or ""), 32)
+                    t3_thread_id = str(row[7] or "").strip()
+                    t3_env_id = str(row[9] or row[8] or "").strip() or _t3_environment_id()
+                    t3_provider = str(row[10] or "").strip()
+                    if proj or thread_t or t3_thread_id:
+                        return proj, thread_t, t3_thread_id, t3_env_id, t3_provider
 
             if raw_path:
                 norm_path = os.path.normpath(raw_path)
@@ -139,15 +241,131 @@ def _lookup_t3_meta(conv_id: str, raw_path: str) -> tuple[str, str]:
                             best_len = len(norm_root)
                             best_title = str(title)
                 if best_title:
-                    return _normalize_project_title(best_title, lang), ""
+                    return _normalize_project_title(best_title, lang), "", "", "", ""
         finally:
             conn.close()
     except Exception:
         pass
-    return "", ""
+    return "", "", "", "", ""
 
 
-def _extract_t3_context(payload: dict) -> tuple[str, str]:
+def _lookup_t3_meta(conv_id: str, raw_path: str) -> tuple[str, str]:
+    proj, thread_t, _, _, _ = _lookup_t3_details(conv_id, raw_path)
+    return proj, thread_t
+
+
+def resolve_gar_task_caller(task_json_path: str) -> dict:
+    p = Path(str(task_json_path or "").strip())
+    if not p.is_file() or not T3_DB_FILE.is_file():
+        return {}
+    try:
+        task = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(task, dict):
+        return {}
+
+    brief_src = str(task.get("brief_src") or "").strip()
+    brief_copy = str(task.get("brief_copy") or "").strip()
+    dir_path = str(task.get("dir") or "").strip()
+    conv_title = str(task.get("conv_title") or "").strip()
+    task_id = str(task.get("task_id") or "").strip()
+    target_ts = 0.0
+    for key in ("queued_at", "started_ts", "updated_at"):
+        val = task.get(key)
+        if val is not None:
+            try:
+                target_ts = float(val)
+                if target_ts > 0:
+                    break
+            except (TypeError, ValueError):
+                parsed_ts = _parse_iso_epoch(str(val))
+                if parsed_ts > 0:
+                    target_ts = parsed_ts
+                    break
+
+    brief_name = Path(brief_src).name if brief_src else ""
+    env_id = _t3_environment_id()
+    best_thread_id = ""
+    best_score = -1.0
+
+    try:
+        conn = sqlite3.connect(f"file:{T3_DB_FILE}?mode=ro", uri=True, timeout=0.05)
+        try:
+            rows = conn.execute(
+                """
+                SELECT
+                    ti.thread_id,
+                    IFNULL(json_extract(ti.payload_json, '$.input'), ''),
+                    IFNULL(json_extract(ti.payload_json, '$.data.command'), ''),
+                    IFNULL(json_extract(ti.payload_json, '$.startedAt'), ''),
+                    ti.updated_at,
+                    TRIM(IFNULL(json_extract(th.payload_json, '$.environmentId'), ''))
+                FROM orchestration_v2_projection_turn_items ti
+                JOIN orchestration_v2_projection_threads th ON ti.thread_id = th.thread_id
+                WHERE ti.type IN ('command_execution', 'dynamic_tool')
+                  AND th.deleted_at IS NULL
+                  AND (
+                    IFNULL(json_extract(ti.payload_json, '$.input'), '') LIKE '%gemini-app-run%'
+                    OR IFNULL(json_extract(ti.payload_json, '$.data.command'), '') LIKE '%gemini-app-run%'
+                  )
+                ORDER BY ti.updated_at DESC
+                LIMIT 120
+                """
+            ).fetchall()
+            for row in rows:
+                tid = str(row[0] or "").strip()
+                if not tid:
+                    continue
+                cmd_text = str(row[1] or row[2] or "")
+                if not cmd_text or "orchestration_v2_projection_turn_items" in cmd_text:
+                    continue
+
+                score = 0.0
+                if brief_src and brief_src in cmd_text:
+                    score += 100.0
+                elif brief_name and brief_name in cmd_text:
+                    score += 60.0
+                if brief_copy and brief_copy in cmd_text:
+                    score += 80.0
+                if dir_path and dir_path in cmd_text:
+                    score += 40.0
+                if conv_title and conv_title in cmd_text:
+                    score += 30.0
+                if task_id and task_id in cmd_text and "ack-task" not in cmd_text:
+                    score += 50.0
+
+                lowered = cmd_text.lower()
+                if ("ack-task" in lowered or "pool-status" in lowered or "resolve-mount" in lowered) and score < 80.0:
+                    score -= 60.0
+
+                item_ts = _parse_iso_epoch(str(row[3] or "")) or _parse_iso_epoch(str(row[4] or ""))
+                if target_ts > 0 and item_ts > 0:
+                    dt = abs(item_ts - target_ts)
+                    if dt <= 120.0:
+                        score += 20.0 * (1.0 - dt / 120.0)
+                    elif dt <= 600.0:
+                        score += 5.0 * (1.0 - (dt - 120.0) / 480.0)
+                    elif dt > 3600.0:
+                        score -= 40.0
+
+                if score > best_score:
+                    best_score = score
+                    best_thread_id = tid
+                    row_env = str(row[5] or "").strip()
+                    if row_env:
+                        env_id = row_env
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+    if best_score < 30.0 or not best_thread_id:
+        return {}
+    return {"threadId": best_thread_id, "environmentId": env_id}
+
+
+def _extract_t3_context(payload: dict) -> tuple[str, str, str, str, str]:
     conv_id = str(payload.get("conversationId") or "").strip()
     raw_path = str(payload.get("cwd") or "").strip()
     if not raw_path:
@@ -158,24 +376,24 @@ def _extract_t3_context(payload: dict) -> tuple[str, str]:
                     raw_path = item.strip()
                     break
 
-    db_title, thread_title = _lookup_t3_meta(conv_id, raw_path)
+    db_title, thread_title, t3_thread_id, t3_env_id, t3_provider = _lookup_t3_details(conv_id, raw_path)
     if db_title:
-        return db_title, thread_title
+        return db_title, thread_title, t3_thread_id, t3_env_id, t3_provider
 
     if not raw_path:
-        return "", thread_title
+        return "", thread_title, t3_thread_id, t3_env_id, t3_provider
     p = Path(raw_path)
     parent_name = p.parent.name.strip() if p.parent else ""
     if parent_name == "scratch" or "/.t3/scratch/" in raw_path:
-        return _localized_no_project(), thread_title
+        return _localized_no_project(), thread_title, t3_thread_id, t3_env_id, t3_provider
     raw_name = p.name.strip()
     name = raw_name
     if re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}[_-]+)?[0-9a-f]{6,16}", raw_name) and parent_name:
         if parent_name in ("worktrees", "scratch", "tmp"):
-            return _localized_no_project(), thread_title
+            return _localized_no_project(), thread_title, t3_thread_id, t3_env_id, t3_provider
         name = parent_name
     name = re.sub(r"^\d{4}-\d{2}-\d{2}[_-]+", "", name).strip()
-    return (name or _localized_no_project()), thread_title
+    return (name or _localized_no_project()), thread_title, t3_thread_id, t3_env_id, t3_provider
 
 
 def _extract_project_name(payload: dict) -> str:
@@ -251,15 +469,27 @@ def classify_tool(tool_call: dict, base_channel: str = "t3_main") -> tuple[str, 
         or ""
     ).strip()
 
-    if server == "gemini-app2api" or lname in SHORT_2API:
+    if server == "gemini-app2api" or lname in SHORT_2API or lname.startswith(("mcp_gemini-app2api_", "mcp__gemini-app2api__")):
         tname = mcp_tool or name
+        for prefix in ("mcp_gemini-app2api_", "mcp__gemini-app2api__"):
+            if tname.lower().startswith(prefix):
+                tname = tname[len(prefix):]
+                break
         short = SHORT_2API.get(tname, tname)
         return "2api", short
 
-    if server == "gemini-app":
-        return "gemini_app", mcp_tool or "mcp"
+    if server == "gemini-app" or lname.startswith(("mcp_gemini-app_", "mcp__gemini-app__")):
+        tname = mcp_tool or name
+        for prefix in ("mcp_gemini-app_", "mcp__gemini-app__"):
+            if tname.lower().startswith(prefix):
+                tname = tname[len(prefix):]
+                break
+        return "gemini_app", tname or "mcp"
 
-    if (server == "t3-code" and mcp_tool == "delegate_task") or lname in ("delegate_task", "mcp__t3-code__delegate_task"):
+    if (
+        (server == "t3-code" and mcp_tool == "delegate_task")
+        or lname in ("delegate_task", "mcp_t3-code_delegate_task", "mcp__t3-code__delegate_task")
+    ):
         nested = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else args
         model = _extract_delegate_model(nested)
         title = _truncate_text(str(nested.get("title") or _tool_summary_arg(args) or "").strip(), 32)
@@ -267,7 +497,10 @@ def classify_tool(tool_call: dict, base_channel: str = "t3_main") -> tuple[str, 
             return "t3_delegate", f"{model} · {title}"
         return "t3_delegate", title or model or "delegate"
 
-    if lname in ("tool_call", "mcp__t3-code__tool_call") and str(args.get("name") or "").strip() == "delegate_task":
+    if (
+        lname in ("tool_call", "mcp_t3-code_tool_call", "mcp__t3-code__tool_call")
+        and str(args.get("name") or "").strip() == "delegate_task"
+    ):
         nested = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
         model = _extract_delegate_model(nested)
         title = _truncate_text(str(nested.get("title") or _tool_summary_arg(args) or "").strip(), 32)
@@ -391,10 +624,66 @@ def pick_highest_channel(channels: list[str]) -> str | None:
     return max(channels, key=lambda c: CHANNEL_META.get(c, {}).get("priority", 0))
 
 
-def channel_meta(channel: str, model_detail: str = "") -> dict:
+def _t3_instance_drivers() -> dict[str, str]:
+    drivers: dict[str, str] = {}
+    try:
+        if T3_SETTINGS_FILE.is_file():
+            data = json.loads(T3_SETTINGS_FILE.read_text(encoding="utf-8"))
+            instances = data.get("providerInstances") if isinstance(data, dict) else None
+            if isinstance(instances, dict):
+                for inst_id, info in instances.items():
+                    if isinstance(info, dict):
+                        drv = str(info.get("driver") or "").strip()
+                        if drv:
+                            drivers[str(inst_id)] = drv
+    except Exception:
+        pass
+    return drivers
+
+
+def _resolve_t3_driver(t3_provider: str) -> str:
+    p = str(t3_provider or "").strip()
+    if not p:
+        return ""
+    drivers = _t3_instance_drivers()
+    if p in drivers:
+        return drivers[p]
+    low = p.lower()
+    if low == "codex" or low.startswith(("codex_", "codex-")):
+        return "codex"
+    if low == "antigravity" or low.startswith(("antigravity_", "antigravity-")):
+        return "antigravity"
+    if low == "claudeagent" or low.startswith("claude"):
+        return "claudeAgent"
+    if low == "pi" or low.startswith(("pi_", "pi-")):
+        return "pi"
+    return p
+
+
+def channel_meta(
+    channel: str,
+    model_detail: str = "",
+    t3_thread_id: str = "",
+    t3_provider: str = "",
+) -> dict:
     meta = dict(CHANNEL_META.get(channel) or CHANNEL_META["t3_main"])
     if channel == "pi" and model_detail:
         meta["fullName"] = f"Pi ({model_detail})"
+    elif channel == "t3_main":
+        if not t3_thread_id:
+            meta["label"] = "AGY"
+            meta["fullName"] = "AGY (Antigravity)"
+        else:
+            drv = _resolve_t3_driver(t3_provider)
+            if drv == "codex":
+                meta["label"] = "GPT"
+                meta["fullName"] = "GPT (Codex)"
+            elif drv == "antigravity":
+                meta["label"] = "AGY"
+                meta["fullName"] = "AGY (Antigravity)"
+            elif drv == "claudeAgent":
+                meta["label"] = "Claude"
+                meta["fullName"] = "Claude"
     return meta
 
 
@@ -405,9 +694,17 @@ def handle_event(payload: dict) -> None:
     if base_channel not in CHANNEL_META:
         base_channel = "t3_main"
     model_detail = str(payload.get("modelDetail") or "").strip()
-    project_name, thread_title = _extract_t3_context(payload)
+    project_name, thread_title, t3_thread_id, t3_env_id, t3_provider = _extract_t3_context(payload)
     user_topic = _extract_user_topic(payload)
     now = time.time()
+
+    def _meta(ch: str) -> dict:
+        return channel_meta(
+            ch,
+            model_detail=model_detail if ch == base_channel else "",
+            t3_thread_id=t3_thread_id,
+            t3_provider=t3_provider,
+        )
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOCK_FILE, "w", encoding="utf-8") as lf:
@@ -428,7 +725,7 @@ def handle_event(payload: dict) -> None:
                     for cid in [k for k, v in active.items() if v.get("conversationId") == conv_id]:
                         active.pop(cid, None)
                     turn_channels[conv_id] = [base_channel]
-                    meta = channel_meta(base_channel, model_detail)
+                    meta = _meta(base_channel)
                     init_detail = (
                         model_detail
                         if (base_channel == "pi" and model_detail)
@@ -442,6 +739,8 @@ def handle_event(payload: dict) -> None:
                         "detail": init_detail,
                         "projectName": project_name,
                         "threadTitle": thread_title,
+                        "t3ThreadId": t3_thread_id,
+                        "t3EnvironmentId": t3_env_id,
                         "userTopic": user_topic,
                         "lastStep": "",
                         "invocationNum": 0,
@@ -454,11 +753,13 @@ def handle_event(payload: dict) -> None:
                         conv_list.append(base_channel)
                     turn_channels[conv_id] = conv_list
                     top_ch = pick_highest_channel(conv_list) or base_channel
-                    meta = channel_meta(top_ch, model_detail if top_ch == base_channel else "")
+                    meta = _meta(top_ch)
                     prev_turn = active_turns.get(conv_id) or {}
                     prev_detail = str(prev_turn.get("detail") or "")
                     eff_project = project_name or str(prev_turn.get("projectName") or "")
                     eff_thread = thread_title or str(prev_turn.get("threadTitle") or "")
+                    eff_thread_id = t3_thread_id or str(prev_turn.get("t3ThreadId") or "")
+                    eff_env_id = t3_env_id or str(prev_turn.get("t3EnvironmentId") or "")
                     eff_topic = user_topic or str(prev_turn.get("userTopic") or "")
                     eff_last = str(prev_turn.get("lastStep") or "")
                     if top_ch == "pi" and model_detail:
@@ -477,6 +778,8 @@ def handle_event(payload: dict) -> None:
                         "detail": detail,
                         "projectName": eff_project,
                         "threadTitle": eff_thread,
+                        "t3ThreadId": eff_thread_id,
+                        "t3EnvironmentId": eff_env_id,
                         "userTopic": eff_topic,
                         "lastStep": eff_last,
                         "invocationNum": inv_num,
@@ -490,6 +793,10 @@ def handle_event(payload: dict) -> None:
                         active_turns[conv_id]["projectName"] = project_name
                     if thread_title:
                         active_turns[conv_id]["threadTitle"] = thread_title
+                    if t3_thread_id:
+                        active_turns[conv_id]["t3ThreadId"] = t3_thread_id
+                    if t3_env_id:
+                        active_turns[conv_id]["t3EnvironmentId"] = t3_env_id
                     if user_topic:
                         active_turns[conv_id]["userTopic"] = user_topic
                     active_turns[conv_id]["updatedAt"] = now
@@ -498,10 +805,12 @@ def handle_event(payload: dict) -> None:
                 tc = payload.get("toolCall") or {}
                 call_id = str(tc.get("id") or f"{conv_id}:{payload.get('stepIdx', 0)}:{int(now*1000)}")
                 channel, detail = classify_tool(tc, base_channel=base_channel)
-                meta = channel_meta(channel, model_detail if channel == base_channel else "")
+                meta = _meta(channel)
                 prev_turn = active_turns.get(conv_id) or {}
                 eff_project = project_name or str(prev_turn.get("projectName") or "")
                 eff_thread = thread_title or str(prev_turn.get("threadTitle") or "")
+                eff_thread_id = t3_thread_id or str(prev_turn.get("t3ThreadId") or "")
+                eff_env_id = t3_env_id or str(prev_turn.get("t3EnvironmentId") or "")
                 eff_topic = user_topic or str(prev_turn.get("userTopic") or "")
                 active[call_id] = {
                     "id": call_id,
@@ -512,6 +821,8 @@ def handle_event(payload: dict) -> None:
                     "detail": detail,
                     "projectName": eff_project,
                     "threadTitle": eff_thread,
+                    "t3ThreadId": eff_thread_id,
+                    "t3EnvironmentId": eff_env_id,
                     "userTopic": eff_topic,
                     "toolName": str(tc.get("name") or ""),
                     "startedAt": now,
@@ -522,7 +833,7 @@ def handle_event(payload: dict) -> None:
                 turn_channels[conv_id] = conv_list
 
                 top_ch = pick_highest_channel(conv_list) or channel
-                top_meta = channel_meta(top_ch, model_detail if top_ch == base_channel else "")
+                top_meta = _meta(top_ch)
                 turn_detail = detail if top_ch == channel else str(prev_turn.get("detail") or "")
                 active_turns[conv_id] = {
                     "conversationId": conv_id,
@@ -532,6 +843,8 @@ def handle_event(payload: dict) -> None:
                     "detail": turn_detail,
                     "projectName": eff_project,
                     "threadTitle": eff_thread,
+                    "t3ThreadId": eff_thread_id,
+                    "t3EnvironmentId": eff_env_id,
                     "userTopic": eff_topic,
                     "lastStep": detail if top_ch == channel else str(prev_turn.get("lastStep") or ""),
                     "invocationNum": int(prev_turn.get("invocationNum") or 0),
@@ -545,7 +858,7 @@ def handle_event(payload: dict) -> None:
                 entry = active.pop(call_id, None)
                 if entry is None:
                     channel, detail = classify_tool(tc, base_channel=base_channel)
-                    meta = channel_meta(channel, model_detail if channel == base_channel else "")
+                    meta = _meta(channel)
                     prev_turn = active_turns.get(conv_id) or {}
                     entry = {
                         "id": call_id,
@@ -556,6 +869,8 @@ def handle_event(payload: dict) -> None:
                         "detail": detail,
                         "projectName": project_name or str(prev_turn.get("projectName") or ""),
                         "threadTitle": thread_title or str(prev_turn.get("threadTitle") or ""),
+                        "t3ThreadId": t3_thread_id or str(prev_turn.get("t3ThreadId") or ""),
+                        "t3EnvironmentId": t3_env_id or str(prev_turn.get("t3EnvironmentId") or ""),
                         "userTopic": user_topic or str(prev_turn.get("userTopic") or ""),
                         "toolName": str(tc.get("name") or ""),
                         "startedAt": now,
@@ -577,15 +892,19 @@ def handle_event(payload: dict) -> None:
 
                 top_ch = pick_highest_channel(conv_list)
                 if top_ch:
-                    top_meta = channel_meta(top_ch, model_detail if top_ch == base_channel else "")
+                    top_meta = _meta(top_ch)
                     top_detail = finished_entry["detail"] if finished_entry["channel"] == top_ch else (
                         (state.get("lastTurnChannel") or {}).get("detail") or ""
                     )
+                    eff_thread_id = t3_thread_id or str(entry.get("t3ThreadId") or "")
+                    eff_env_id = t3_env_id or str(entry.get("t3EnvironmentId") or "")
                     state["lastTurnChannel"] = {
                         "channel": top_ch,
                         "label": top_meta["label"],
                         "fullName": top_meta["fullName"],
                         "detail": top_detail,
+                        "t3ThreadId": eff_thread_id,
+                        "t3EnvironmentId": eff_env_id,
                         "finishedAt": now,
                         "channels": conv_list,
                     }
@@ -594,6 +913,8 @@ def handle_event(payload: dict) -> None:
                         eff_project = project_name or str(entry.get("projectName") or prev_turn.get("projectName") or "")
                         eff_thread = thread_title or str(entry.get("threadTitle") or prev_turn.get("threadTitle") or "")
                         eff_topic = user_topic or str(entry.get("userTopic") or prev_turn.get("userTopic") or "")
+                        eff_thread_id = eff_thread_id or str(prev_turn.get("t3ThreadId") or "")
+                        eff_env_id = eff_env_id or str(prev_turn.get("t3EnvironmentId") or "")
                         last_step = str(finished_entry.get("detail") or "")
                         next_turn_detail = top_detail
                         if top_ch == "t3_main":
@@ -607,6 +928,8 @@ def handle_event(payload: dict) -> None:
                             "detail": next_turn_detail,
                             "projectName": eff_project,
                             "threadTitle": eff_thread,
+                            "t3ThreadId": eff_thread_id,
+                            "t3EnvironmentId": eff_env_id,
                             "userTopic": eff_topic,
                             "lastStep": last_step,
                             "updatedAt": now,
@@ -616,21 +939,26 @@ def handle_event(payload: dict) -> None:
                 # Clean any lingering active calls and active turn for this conversation
                 for cid in [k for k, v in active.items() if v.get("conversationId") == conv_id]:
                     active.pop(cid, None)
-                active_turns.pop(conv_id, None)
+                stopped_turn = active_turns.pop(conv_id, None) or {}
                 conv_list = turn_channels.pop(conv_id, [])
                 top_ch = pick_highest_channel(conv_list)
                 if top_ch:
-                    meta = channel_meta(top_ch, model_detail if top_ch == base_channel else "")
+                    meta = _meta(top_ch)
+                    prev_last = state.get("lastTurnChannel") if isinstance(state.get("lastTurnChannel"), dict) else {}
                     prev_detail = ""
                     if top_ch == "pi" and model_detail:
                         prev_detail = model_detail
-                    elif top_ch != "t3_main" and isinstance(state.get("lastTurnChannel"), dict) and state["lastTurnChannel"].get("channel") == top_ch:
-                        prev_detail = str(state["lastTurnChannel"].get("detail") or "")
+                    elif top_ch != "t3_main" and prev_last.get("channel") == top_ch:
+                        prev_detail = str(prev_last.get("detail") or "")
+                    eff_thread_id = t3_thread_id or str(stopped_turn.get("t3ThreadId") or (prev_last.get("t3ThreadId") if prev_last.get("channel") == top_ch else "") or "")
+                    eff_env_id = t3_env_id or str(stopped_turn.get("t3EnvironmentId") or (prev_last.get("t3EnvironmentId") if prev_last.get("channel") == top_ch else "") or "")
                     state["lastTurnChannel"] = {
                         "channel": top_ch,
                         "label": meta["label"],
                         "fullName": meta["fullName"],
                         "detail": prev_detail,
+                        "t3ThreadId": eff_thread_id,
+                        "t3EnvironmentId": eff_env_id,
                         "finishedAt": now,
                         "channels": conv_list,
                     }
@@ -646,6 +974,14 @@ def handle_event(payload: dict) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--resolve-gar-task":
+        try:
+            res = resolve_gar_task_caller(sys.argv[2])
+            sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+        except Exception:
+            sys.stdout.write("{}\n")
+        sys.stdout.flush()
+        return
     event = ""
     try:
         raw = sys.stdin.read()

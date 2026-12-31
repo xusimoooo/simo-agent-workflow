@@ -2574,9 +2574,16 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return "GPT"
             }
+            if trimmed == "AGY" || trimmed.hasPrefix("AGY ") || trimmed.hasPrefix("AGY·") {
+                return "AGY"
+            }
             if trimmed == "GPT" || trimmed == "Claude" {
                 return trimmed
             }
+            let low = trimmed.lowercased()
+            if low.hasPrefix("codex") { return "GPT" }
+            if low.hasPrefix("antigravity") || low == "agy" { return "AGY" }
+            if low.hasPrefix("claude") { return "Claude" }
         }
         return channelShortLabel(channel)
     }
@@ -2593,7 +2600,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var clean = compactProjectTitle(detail)
 
         if channel == "t3_main" {
-            clean = clean.replacingOccurrences(of: #"^T3\s*[·•]\s*"#, with: "", options: .regularExpression)
+            clean = clean.replacingOccurrences(of: #"^(?:T3|AGY|GPT|Claude)\s*[·•]\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if isTurn {
                 let proj = compactProjectTitle(projectName ?? "")
@@ -2672,13 +2679,15 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 snippet = rawDetail
             }
-            let text = snippet.isEmpty ? channelShortLabel(c.channel) : "\(channelShortLabel(c.channel)) \(snippet)"
+            let chTag = conciseLeftWingTop(channel: c.channel, label: c.label)
+            let text = snippet.isEmpty ? chTag : "\(chTag) \(snippet)"
             register(id: c.conversationId, fallbackKey: "call:\(c.id)", channel: c.channel, text: text)
         }
         for t in turns {
             let d = compactProjectTitle(t.detail ?? "")
             let snippet = d.isEmpty ? (t.channel == "t3_main" ? "思考中" : "响应中") : d
-            register(id: t.conversationId, fallbackKey: "turn:\(t.channel)", channel: t.channel, text: "\(channelShortLabel(t.channel)) \(snippet)")
+            let chTag = conciseLeftWingTop(channel: t.channel, label: t.label)
+            register(id: t.conversationId, fallbackKey: "turn:\(t.channel)", channel: t.channel, text: "\(chTag) \(snippet)")
         }
 
         let total = seenConvs.count
@@ -2777,20 +2786,32 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         accounts: [T3ProviderAccount]
     ) -> (label: String, fullName: String) {
         let p = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        if p == "codex" {
-            if let instId = providerInstanceId, !instId.isEmpty, instId != "codex" {
-                let matched = accounts.first { $0.instanceId == instId }
-                let disp = matched?.displayName ?? instId
+        let inst = (providerInstanceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let matched = accounts.first { !inst.isEmpty && $0.instanceId == inst }
+            ?? accounts.first { !p.isEmpty && $0.instanceId == p }
+        let driver: String = {
+            if let d = matched?.driver, !d.isEmpty { return d }
+            let probe = !p.isEmpty ? p : inst
+            let low = probe.lowercased()
+            if low == "codex" || low.hasPrefix("codex_") || low.hasPrefix("codex-") { return "codex" }
+            if low == "antigravity" || low.hasPrefix("antigravity_") || low.hasPrefix("antigravity-") { return "antigravity" }
+            if low == "claudeagent" || low.hasPrefix("claude") { return "claudeAgent" }
+            return p
+        }()
+        if driver == "codex" {
+            let effInst = !inst.isEmpty ? inst : p
+            if !effInst.isEmpty && effInst != "codex" {
+                let disp = matched?.displayName ?? effInst
                 let shortDisp = disp.hasPrefix("GPT") ? disp : "GPT · \(disp)"
                 return (shortDisp, shortDisp)
             }
             return ("GPT", "GPT (Codex)")
         }
-        if p == "claudeAgent" {
+        if driver == "claudeAgent" {
             return ("Claude", "Claude")
         }
-        if p == "antigravity" {
-            return ("T3", "T3 主会话")
+        if driver == "antigravity" {
+            return ("AGY", "AGY (Antigravity)")
         }
         return (p.isEmpty ? "T3" : p, p.isEmpty ? "T3 主会话" : p)
     }
