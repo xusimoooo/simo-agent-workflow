@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const HOME = os.homedir();
+const CHECK_ONLY = process.argv.includes('--check');
+
+const RULES_SSOT = path.join(
+  HOME,
+  '.gemini',
+  'config',
+  'plugins',
+  'personal-rules',
+  'rules',
+  'AGENTS.md',
+);
+const SKILLS_SSOT_DIR = path.join(HOME, '.agents', 'skills');
+const AGY_SKILLS_DIR = path.join(HOME, '.gemini', 'config', 'skills');
+const AGY_PLUGINS_DIR = path.join(HOME, '.gemini', 'config', 'plugins');
+const CODEX_DIR = path.join(HOME, '.codex');
+const CODEX_SKILLS_DIR = path.join(CODEX_DIR, 'skills');
+const PI_BASE_DIR = path.join(HOME, '.pi', 'agent');
+const PI_PROMPTS_DIR = path.join(PI_BASE_DIR, 'prompts');
+const T3_AGY_PROVIDERS_DIR = path.join(HOME, '.t3', 'userdata', 'providers', 'antigravity');
+
+// Skills intentionally excluded from Antigravity's config/skills (currently none; keep gemini-app synced so AGENTS.md pre-read rule works across all providers)
+const AGY_EXCLUDED_SKILLS = new Set();
+// Always expose these shared skills as `/<name>` prompt symlinks in Pi
+const ALWAYS_SLASH_SKILLS = new Set(['handoff', 'apple-design']);
+
+const changes = [];
+const warnings = [];
+
+function logChange(msg) {
+  changes.push(msg);
+}
+
+function logWarn(msg) {
+  warnings.push(msg);
+}
+
+function ensureDir(dirPath) {
+  if (fs.existsSync(dirPath)) return;
+  if (CHECK_ONLY) {
+    logChange(`[missing dir] ${dirPath}`);
+    return;
+  }
+  fs.mkdirSync(dirPath, { recursive: true });
+  logChange(`[mkdir] ${dirPath}`);
+}
+
+function ensureSymlink(target, linkPath) {
+  let st = null;
+  try {
+    st = fs.lstatSync(linkPath);
+  } catch {
+    st = null;
+  }
+
+  if (st) {
+    if (st.isSymbolicLink()) {
+      const current = fs.readlinkSync(linkPath);
+      if (path.resolve(path.dirname(linkPath), current) === path.resolve(target)) {
+        return;
+      }
+      if (CHECK_ONLY) {
+        logChange(`[relink] ${linkPath} -> ${target} (was ${current})`);
+        return;
+      }
+      fs.unlinkSync(linkPath);
+    } else {
+      logWarn(`Skipped non-symlink existing path: ${linkPath}`);
+      return;
+    }
+  } else if (CHECK_ONLY) {
+    logChange(`[link] ${linkPath} -> ${target}`);
+    return;
+  }
+
+  ensureDir(path.dirname(linkPath));
+  fs.symlinkSync(target, linkPath);
+  logChange(`[link] ${linkPath} -> ${target}`);
+}
+
+function listSkillNames(dir) {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith('.'))
+    .map((entry) => entry.name);
+}
+
+function shouldExposeAsPiSlash(skillName, skillMdPath) {
+  if (ALWAYS_SLASH_SKILLS.has(skillName)) return true;
+  try {
+    const content = fs.readFileSync(skillMdPath, 'utf8').slice(0, 1200);
+    if (new RegExp(`(^|[\\s\`"'(])/${skillName}(?=[\\s\`"'.,)，。、]|$)`).test(content)) {
+      return true;
+    }
+    if (/^slash:\s*true\s*$/m.test(content)) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+// 1. Promote any real (non-symlink) skill directory created under ~/.gemini/config/skills into ~/.agents/skills
+ensureDir(SKILLS_SSOT_DIR);
+if (fs.existsSync(AGY_SKILLS_DIR)) {
+  for (const name of listSkillNames(AGY_SKILLS_DIR)) {
+    const agyItem = path.join(AGY_SKILLS_DIR, name);
+    const ssotItem = path.join(SKILLS_SSOT_DIR, name);
+    const st = fs.lstatSync(agyItem);
+    if (st.isDirectory() && !st.isSymbolicLink() && fs.existsSync(path.join(agyItem, 'SKILL.md'))) {
+      if (!fs.existsSync(ssotItem)) {
+        if (CHECK_ONLY) {
+          logChange(`[promote] ${agyItem} -> ${ssotItem}`);
+        } else {
+          fs.renameSync(agyItem, ssotItem);
+          fs.symlinkSync(ssotItem, agyItem);
+          logChange(`[promote] ${agyItem} -> ${ssotItem}`);
+        }
+      } else {
+        logWarn(`Both ${agyItem} (real dir) and ${ssotItem} exist; resolve manually.`);
+      }
+    }
+  }
+}
+
+// 2. Sync shared skills from ~/.agents/skills to Antigravity, Codex, and Pi prompts
+const ssotSkills = listSkillNames(SKILLS_SSOT_DIR).filter((name) =>
+  fs.existsSync(path.join(SKILLS_SSOT_DIR, name, 'SKILL.md')),
+);
+
+ensureDir(AGY_SKILLS_DIR);
+ensureDir(CODEX_SKILLS_DIR);
+ensureDir(PI_PROMPTS_DIR);
+
+for (const name of ssotSkills) {
+  const ssotSkillDir = path.join(SKILLS_SSOT_DIR, name);
+  const skillMd = path.join(ssotSkillDir, 'SKILL.md');
+
+  if (!AGY_EXCLUDED_SKILLS.has(name)) {
+    ensureSymlink(ssotSkillDir, path.join(AGY_SKILLS_DIR, name));
+  }
+  ensureSymlink(ssotSkillDir, path.join(CODEX_SKILLS_DIR, name));
+
+  if (shouldExposeAsPiSlash(name, skillMd)) {
+    ensureSymlink(skillMd, path.join(PI_PROMPTS_DIR, `${name}.md`));
+  }
+}
+
+// Clean broken symlinks inside ~/.pi/agent/prompts and ~/.gemini/config/skills
+for (const dir of [PI_PROMPTS_DIR, AGY_SKILLS_DIR]) {
+  if (!fs.existsSync(dir)) continue;
+  for (const entry of fs.readdirSync(dir)) {
+    const p = path.join(dir, entry);
+    try {
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink() && !fs.existsSync(p)) {
+        if (CHECK_ONLY) {
+          logChange(`[prune broken link] ${p}`);
+        } else {
+          fs.unlinkSync(p);
+          logChange(`[prune broken link] ${p}`);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// 3. Rules SSOT links (AGENTS.md)
+if (fs.existsSync(RULES_SSOT)) {
+  if (fs.existsSync(CODEX_DIR)) {
+    ensureSymlink(RULES_SSOT, path.join(CODEX_DIR, 'AGENTS.md'));
+  }
+  if (fs.existsSync(PI_BASE_DIR)) {
+    ensureSymlink(RULES_SSOT, path.join(PI_BASE_DIR, 'AGENTS.md'));
+  }
+}
+
+// 4. Sync all Pi profile dirs (~/.pi/agent-*) to share ~/.pi/agent/{AGENTS.md,extensions,prompts,settings.json,bin,npm,models-store.json}
+const piRoot = path.join(HOME, '.pi');
+if (fs.existsSync(piRoot)) {
+  const sharedItems = ['AGENTS.md', 'extensions', 'prompts', 'settings.json', 'bin', 'npm'];
+  for (const entry of fs.readdirSync(piRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('agent-')) continue;
+    const profileDir = path.join(piRoot, entry.name);
+    for (const item of sharedItems) {
+      const src = path.join(PI_BASE_DIR, item);
+      if (fs.existsSync(src)) {
+        ensureSymlink(src, path.join(profileDir, item));
+      }
+    }
+  }
+}
+
+// 5. Sync all T3 Antigravity userdata configs
+if (fs.existsSync(T3_AGY_PROVIDERS_DIR)) {
+  for (const entry of fs.readdirSync(T3_AGY_PROVIDERS_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const cfgDir = path.join(T3_AGY_PROVIDERS_DIR, entry.name, 'config');
+    if (!fs.existsSync(cfgDir)) continue;
+    ensureSymlink(AGY_SKILLS_DIR, path.join(cfgDir, 'skills'));
+    const personalRulesSrc = path.join(AGY_PLUGINS_DIR, 'personal-rules');
+    if (fs.existsSync(personalRulesSrc)) {
+      ensureSymlink(personalRulesSrc, path.join(cfgDir, 'plugins', 'personal-rules'));
+    }
+  }
+}
+
+// 6. Optional Claude Code support (only if ~/.claude already exists)
+const claudeDir = path.join(HOME, '.claude');
+if (fs.existsSync(claudeDir)) {
+  if (fs.existsSync(RULES_SSOT)) {
+    ensureSymlink(RULES_SSOT, path.join(claudeDir, 'CLAUDE.md'));
+  }
+  const claudeSkillsDir = path.join(claudeDir, 'skills');
+  ensureDir(claudeSkillsDir);
+  for (const name of ssotSkills) {
+    ensureSymlink(path.join(SKILLS_SSOT_DIR, name), path.join(claudeSkillsDir, name));
+  }
+}
+
+if (changes.length === 0 && warnings.length === 0) {
+  console.log(CHECK_ONLY ? 'OK: all cross-provider rules, skills, and prompts are in sync.' : 'Already in sync.');
+} else {
+  for (const c of changes) console.log(c);
+  for (const w of warnings) console.warn(`WARN: ${w}`);
+  if (CHECK_ONLY && changes.length > 0) {
+    process.exitCode = 2;
+  }
+}
