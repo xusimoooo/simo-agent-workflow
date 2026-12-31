@@ -26,7 +26,7 @@ flowchart TB
 
 | 层级 | 对应模块 | 解决的核心问题 |
 | :--- | :--- | :--- |
-| **1. 可视化感知层** | [hooks/channel_tracker.py](hooks/channel_tracker.py) · [hooks/hooks.json](hooks/hooks.json) | 把多 Agent 并发的项目、线程与工具动作实时挂到 Mac 刘海 HUD |
+| **1. 可视化感知层** | [hud/NotchHUD.swift](hud/NotchHUD.swift) · [hooks/channel_tracker.py](hooks/channel_tracker.py) | 开箱即用的 macOS 刘海 HUD（无刘海退化为菜单栏），实时展示并发与计时 |
 | **2. 多通道分流与护栏** | [rules/routing-matrix.md](rules/routing-matrix.md) · [ai-routing.png](docs/assets/ai-routing.png) | 区分本地精修、后台外派与跨模型复核，并隔离受保护主号 |
 | **3. 跨客户端 SSOT 同步** | [sync/sync-ai-config](sync/sync-ai-config) · [skills/ai-env-ops](skills/ai-env-ops/SKILL.md) | 维护一份规则与 Skill 真源，自动软链对齐 4 个客户端 |
 | **4. 全局规则与分类归档** | [rules/AGENTS.md](rules/AGENTS.md) · [docs/workspace-archive.md](docs/workspace-archive.md) | 局部样式锁、2 轮止损、可观察生效验证、项目日期目录隔离 |
@@ -38,12 +38,12 @@ flowchart TB
 
 ### 1. 刘海进度显示（Notch HUD）与 `channel_tracker.py`
 
-> 设计思路与 `state.json` 协议见 [docs/notch-hud-architecture.md](docs/notch-hud-architecture.md) · Hook 源码见 [hooks/channel_tracker.py](hooks/channel_tracker.py)
+> 设计思路与 `state.json` 协议见 [docs/notch-hud-architecture.md](docs/notch-hud-architecture.md) · 纯显示端源码见 [hud/NotchHUD.swift](hud/NotchHUD.swift) · Hook 源码见 [hooks/channel_tracker.py](hooks/channel_tracker.py)
 
-为了让多 Agent 并发状态**无需切窗口即可一眼感知**，底层由 [hooks.json](hooks/hooks.json) 挂载 `PreInvocation` / `PostInvocation` / `PreToolUse` / `PostToolUse` / `Stop` 五个生命周期钩子，统一写入 `~/.local/state/ai-channel-monitor/state.json`，再由原生 macOS 刘海 HUD 消费渲染：
+本仓提供**已剥离私人账号逻辑、零第三方库依赖的纯开源版 `NotchHUD.swift`**，安装 `--profile full` 时会在 macOS 上现场编译为 `~/Applications/AIChannelHUD.app`（同时兼容 Hook `state.json` 与 T3 Code 本地只读 SQLite，非刘海屏自动退化为菜单栏圆点）：
 
-- **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `G槽 · my-app`、`T3 · 读文件`），右翼实时展示并发数与走表计时（`2 并发` / `00:42`）；
-- **展开态（悬停/点击刘海）**：列出全部并发活跃任务、排队任务、最近通道流耗时与受控账户额度条。
+- **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `后台 · my-app`、`T3 · 读文件`），右翼实时展示并发数与走表计时（`2路并行` / `T3·00:42`）；
+- **展开态（悬停/点击刘海）**：列出全部并发活跃任务（支持点击跳回对应 T3 线程）、最近通道流耗时与 4 通道图例。
 
 | 收起双耳翼（实时通道 + 计时） | 展开态（多 Agent 并发 + 历史流） |
 | :---: | :---: |
@@ -105,11 +105,15 @@ flowchart TB
    bash scripts/install.sh --profile full --dry-run   # 先预演
    bash scripts/install.sh --profile minimal          # 仅规则 + Skills
    # bash scripts/install.sh --profile sync           # 加上跨端 SSOT 同步
-   # bash scripts/install.sh --profile full           # 加上 Hook 状态追踪（输出 state.json）
+   # bash scripts/install.sh --profile full           # 再加上 Hook 采集 + 本地编译启动刘海 HUD (macOS)
    ```
-2. **如果只想安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook）**：
+2. **可选 · Antigravity 侧边栏 `Gemini App` 登录插件（自己登录 Google 账号即可用）**：
+   ```bash
+   # 安装时加 --with-agy-gemini，或单独运行：
+   agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
+   ```
+   *(基于上游开源 [ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)，与本工作流零硬绑定；装好后在 Antigravity 侧边栏登录自己的 Google 账号即可启用检索/生图/Worker，且动作会自动进刘海 HUD。)*
+3. **如果只想安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook/HUD）**：
    ```bash
    npx skills add xusimoooo/simo-agent-workflow -g
    ```
-
-*(说明：本仓库提供 Hook 状态采集与 `state.json` 协议，不含编译好的 macOS 刘海 HUD 二进制 App；可按 [docs/quick-start.md](docs/quick-start.md) 快速接入 SketchyBar、Raycast 或自建 SwiftUI 浮窗。)*

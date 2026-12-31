@@ -2,7 +2,7 @@
 
 本指南帮助你按需复用本仓库的 5 层 AI Agent 工作流，并在 **3 分钟内**完成本地配置。
 
-> **重要预期说明**：本仓库开源的是**规则真源、SSOT 同步脚本、Agent Skills 以及 Hook 状态采集协议（`state.json`）**，**不包含**编译好的 macOS 刘海 HUD 二进制 App（也不包含第三方后台派发器 `GeminiDock` 的账号与凭证）。你可以用文末提供的 Raycast / SketchyBar / SwiftUI 接入模板消费 `state.json`。
+> **说明**：本仓库现已包含**去账号耦合的纯开源 macOS 刘海 HUD 源码（`hud/NotchHUD.swift`）**。运行 `--profile full` 时会在本地用 macOS 自带 `swiftc` 现场编译安装 `~/Applications/AIChannelHUD.app`（避免陌生下载触发 Gatekeeper 拦截）；若用 Linux 或未装 Xcode Command Line Tools，仍可通过文末的 SketchyBar / Raycast 模板消费 `state.json`。
 
 ---
 
@@ -12,12 +12,13 @@
 | :--- | :--- | :--- | :--- |
 | **`minimal`**（默认） | `rules/AGENTS.md`、`rules/routing-matrix.md` + 全部 `skills/` | `~/.agents/skills/`<br>`~/.gemini/config/plugins/personal-rules/rules/` | 只想直接用规则基线和 4 个开箱即用 Skill |
 | **`sync`** | `minimal` + `sync-ai-config` 并自动软链已安装的客户端 | 新增 `~/.local/bin/sync-ai-config` 及各客户端软链 | 同时使用 Codex / Pi / Claude Code / Antigravity / T3，想统一真源 |
-| **`full`** | `sync` + `channel_tracker.py` 与 `hooks.json` | 新增 `~/.gemini/config/plugins/personal-rules/hooks.json`、`hooks/channel_tracker.py` 与 `~/.local/state/ai-channel-monitor/state.json` | 需要实时追踪多 Agent 并发状态、接入状态栏或自建刘海 HUD |
+| **`full`** | `sync` + `channel_tracker.py`、`hooks.json` + 编译启动 `AIChannelHUD.app` | 新增 `hooks.json`、`hooks/`、`state.json` 与 `~/Applications/AIChannelHUD.app`（macOS） | 开箱即用 MacBook 刘海 HUD（无刘海自动退化菜单栏） |
 
 ### 环境前置要求
 - **操作系统**：macOS 或 Linux（`hooks/channel_tracker.py` 使用 POSIX `fcntl.flock` 文件锁，暂不支持原生 Windows）。
 - **Node.js ≥ 18**：`sync` 与 `full` 档位执行 `sync-ai-config` 所需。
 - **Python ≥ 3.9**（推荐 3.10+）：`full` 档位运行 `channel_tracker.py` 所需（仅用标准库，零额外 `pip` 依赖）。
+- **Xcode Command Line Tools（仅 macOS 编译刘海 HUD）**：`full` 档位自动检测 `swiftc`，若未安装可执行 `xcode-select --install`。
 
 ---
 
@@ -35,8 +36,16 @@ bash scripts/install.sh --profile full --dry-run
 # 2. 按需选择一档执行（默认安全模式：遇到已存在的同名文件/目录会跳过，绝不强行覆盖）
 bash scripts/install.sh --profile minimal   # 仅规则 + 技能
 # bash scripts/install.sh --profile sync    # 加上跨客户端 SSOT 同步
-# bash scripts/install.sh --profile full    # 加上 Hook 状态追踪
+# bash scripts/install.sh --profile full    # 再加上 Hook + 本地编译启动 AIChannelHUD.app（加 --no-launch 仅编译不自启）
+# bash scripts/install.sh --profile full --with-agy-gemini  # 同时装 Antigravity 侧边栏 Gemini App 插件
 ```
+
+### Antigravity 侧边栏「Gemini App」插件（可选，自己登录账号即可）
+如果你使用 Antigravity，可以加 `--with-agy-gemini`（或随时运行下方命令）安装开源插件 [`agy-gemini-app`](https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity)：
+```bash
+agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
+```
+装好重启 Antigravity 后，在左侧栏点 **Gemini App** 并点击 **Sign in with Google** 登录你自己的账号即可使用（与工作流其他部分完全解耦，且其工具调用会自动同步进刘海 HUD）。
 
 ### 已有配置冲突怎么处理？
 - **默认模式**：发现目标路径已有文件或目录时会自动跳过并打印 `[WARN]`，保护你的现有配置。

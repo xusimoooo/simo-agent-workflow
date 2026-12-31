@@ -10,6 +10,8 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PROFILE="minimal"
 DRY_RUN=0
 FORCE=0
+NO_LAUNCH=0
+WITH_AGY_GEMINI=0
 TIMESTAMP="$(date +"%Y%m%d-%H%M%S")"
 
 STATE_BASE="${HOME}/.local/state/simo-agent-workflow"
@@ -21,6 +23,7 @@ RULES_TARGET_DIR="${PLUGIN_DIR}/rules"
 HOOKS_TARGET_DIR="${PLUGIN_DIR}/hooks"
 BIN_DIR="${HOME}/.local/bin"
 MONITOR_STATE_DIR="${HOME}/.local/state/ai-channel-monitor"
+HUD_APP_DIR="${HOME}/Applications/AIChannelHUD.app"
 
 SKIPPED_ITEMS=()
 BACKED_UP_ITEMS=()
@@ -33,15 +36,17 @@ Options:
   --profile <minimal|sync|full>  Installation tier (default: minimal)
                                    minimal : Install AGENTS.md baseline + Agent Skills
                                    sync    : minimal + install sync-ai-config & link clients
-                                   full    : sync + install channel_tracker.py & hooks.json
+                                   full    : sync + install channel_tracker.py, hooks.json & build AIChannelHUD.app (macOS)
+  --with-agy-gemini              Also install optional agy-gemini-app Antigravity sidebar plugin (needs agy CLI)
+  --no-launch                    Build AIChannelHUD.app without opening it automatically
   --dry-run                      Preview planned actions without modifying any files
   --force                        Backup existing target files/dirs and replace them
   -h, --help                     Show this help message
 
 Examples:
-  bash scripts/install.sh --profile minimal --dry-run
+  bash scripts/install.sh --profile full --dry-run
   bash scripts/install.sh --profile sync
-  bash scripts/install.sh --profile full --force
+  bash scripts/install.sh --profile full --with-agy-gemini
 EOF
 }
 
@@ -84,6 +89,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --no-launch)
+      NO_LAUNCH=1
+      shift
+      ;;
+    --with-agy-gemini)
+      WITH_AGY_GEMINI=1
       shift
       ;;
     -h|--help)
@@ -332,6 +345,141 @@ install_full() {
       log_info "Verified hook state output: ${MONITOR_STATE_DIR}/state.json"
     fi
   fi
+
+  install_notch_hud_app
+}
+
+install_notch_hud_app() {
+  local hud_src="${REPO_DIR}/hud/NotchHUD.swift"
+  local icon_src="${REPO_DIR}/hud/generate_icon.swift"
+  if [[ ! -f "${hud_src}" ]]; then
+    log_warn "hud/NotchHUD.swift not found; skipping Notch HUD app build."
+    return 0
+  fi
+
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    log_info "Non-macOS host detected; skipping AIChannelHUD.app build (state.json Hook is active)."
+    return 0
+  fi
+
+  if ! command -v swiftc >/dev/null 2>&1; then
+    log_warn "Xcode Command Line Tools (swiftc) not found; skipping AIChannelHUD.app build. Run 'xcode-select --install' and re-run with --force."
+    return 0
+  fi
+
+  if [[ -e "${HUD_APP_DIR}" && "${FORCE}" -ne 1 ]]; then
+    log_warn "Skipped existing app (use --force to backup & rebuild): ${HUD_APP_DIR}"
+    SKIPPED_ITEMS+=("${HUD_APP_DIR}")
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    if [[ -e "${HUD_APP_DIR}" ]]; then
+      backup_path "${HUD_APP_DIR}"
+    fi
+    log_plan "compile hud/NotchHUD.swift -> ${HUD_APP_DIR}"
+    if [[ "${NO_LAUNCH}" -ne 1 ]]; then
+      log_plan "launch: open ${HUD_APP_DIR}"
+    fi
+    return 0
+  fi
+
+  if [[ -e "${HUD_APP_DIR}" ]]; then
+    backup_path "${HUD_APP_DIR}"
+    rm -rf "${HUD_APP_DIR}"
+  fi
+
+  local arch
+  arch="$(uname -m)"
+  local clt_sdk="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+  local sdk_env=()
+  if [[ -z "${SDKROOT:-}" && -d "${clt_sdk}" ]]; then
+    sdk_env=(env "SDKROOT=${clt_sdk}")
+  fi
+
+  local stage_dir
+  stage_dir="$(mktemp -d)"
+  local app_tmp="${stage_dir}/AIChannelHUD.app"
+  mkdir -p "${app_tmp}/Contents/MacOS" "${app_tmp}/Contents/Resources"
+
+  log_info "Compiling native macOS Notch HUD (${arch})..."
+  "${sdk_env[@]}" /usr/bin/swiftc -O -target "${arch}-apple-macosx13.0" \
+    "${hud_src}" -o "${app_tmp}/Contents/MacOS/AIChannelHUD"
+
+  if [[ -f "${icon_src}" ]] && command -v iconutil >/dev/null 2>&1; then
+    local iconset="${stage_dir}/AppIcon.iconset"
+    "${sdk_env[@]}" /usr/bin/swift "${icon_src}" "${iconset}" >/dev/null
+    iconutil -c icns "${iconset}" -o "${app_tmp}/Contents/Resources/AppIcon.icns"
+  fi
+
+  cat >"${app_tmp}/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>AI Channel HUD</string>
+  <key>CFBundleExecutable</key>
+  <string>AIChannelHUD</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.agent-workflow.notch-hud</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>AI Channel HUD</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "${app_tmp}" >/dev/null 2>&1 || true
+  fi
+
+  ensure_dir "$(dirname "${HUD_APP_DIR}")"
+  mv "${app_tmp}" "${HUD_APP_DIR}"
+  rm -rf "${stage_dir}"
+  log_info "Installed Notch HUD app: ${HUD_APP_DIR}"
+
+  if [[ "${NO_LAUNCH}" -ne 1 ]] && command -v open >/dev/null 2>&1; then
+    open "${HUD_APP_DIR}" || true
+    log_info "Launched AIChannelHUD.app (check your MacBook notch / menu bar)."
+  fi
+}
+
+install_agy_gemini_plugin() {
+  log_info "=== Optional: Antigravity sidebar Gemini App plugin (agy-gemini-app) ==="
+  local agy_bin=""
+  if command -v agy >/dev/null 2>&1; then
+    agy_bin="$(command -v agy)"
+  elif [[ -x "${HOME}/.local/bin/agy" ]]; then
+    agy_bin="${HOME}/.local/bin/agy"
+  fi
+
+  if [[ -z "${agy_bin}" ]]; then
+    log_warn "'agy' CLI not found; install manually in Antigravity: agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity"
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_plan "run: ${agy_bin} plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity"
+  else
+    "${agy_bin}" plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
+    log_info "Installed agy-gemini-app. Open Antigravity -> Gemini App sidebar to sign in with Google."
+  fi
 }
 
 log_info "Simo Agent Workflow installer | profile=${PROFILE} | dry_run=${DRY_RUN} | force=${FORCE}"
@@ -344,6 +492,9 @@ fi
 if [[ "${PROFILE}" == "full" ]]; then
   install_full
 fi
+if [[ "${WITH_AGY_GEMINI}" -eq 1 ]]; then
+  install_agy_gemini_plugin
+fi
 
 printf '\n'
 log_info "Done (profile=${PROFILE}, dry_run=${DRY_RUN})."
@@ -353,6 +504,7 @@ fi
 if [[ "${#SKIPPED_ITEMS[@]}" -gt 0 ]]; then
   log_warn "Skipped ${#SKIPPED_ITEMS[@]} existing path(s) to protect your current config. Re-run with --force to backup & overwrite, or merge manually."
 fi
-if [[ "${PROFILE}" == "full" ]]; then
-  log_info "Note: This repository provides the Hook collector and state.json protocol (no prebuilt Notch HUD app). See docs/quick-start.md to connect Raycast, SketchyBar, or a custom SwiftUI panel."
+if [[ "${WITH_AGY_GEMINI}" -ne 1 ]]; then
+  log_info "Tip (Antigravity users): add the sidebar Gemini App login panel anytime via:"
+  log_info "  agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity"
 fi
