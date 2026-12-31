@@ -99,21 +99,29 @@ flowchart TB
 
 1. **按需一键安装（推荐，支持 `--dry-run` 预演与自动备份，默认不覆盖已有配置）**：
    ```bash
-   gh repo clone xusimoooo/simo-agent-workflow
+   git clone https://github.com/xusimoooo/simo-agent-workflow.git
    cd simo-agent-workflow
 
-   bash scripts/install.sh --profile full --dry-run   # 先预演
-   bash scripts/install.sh --profile minimal          # 仅规则 + Skills
-   # bash scripts/install.sh --profile sync           # 加上跨端 SSOT 同步
-   # bash scripts/install.sh --profile full           # 再加上 Hook 采集 + 本地编译启动刘海 HUD (macOS)
+   # 先预演看写入路径（零改动）
+   bash scripts/install.sh --profile full --dry-run
+
+   # 全家桶安装（规则 + 4 Skills + 多端 SSOT 同步 + Hook + 编译启动 Mac 刘海 HUD）
+   bash scripts/install.sh --profile full
+
+   # 只装其中几层时可选：
+   # bash scripts/install.sh --profile minimal   # 仅规则 + Skills
+   # bash scripts/install.sh --profile sync      # 加上跨端 SSOT 同步
    ```
-2. **可选 · Antigravity 侧边栏 `Gemini App` 登录插件（自己登录 Google 账号即可用）**：
+2. **可选 · Antigravity 侧边栏 `Gemini App` 登录插件（只需登录自己的 Google 账号）**：
    ```bash
    # 安装时加 --with-agy-gemini，或单独运行：
    agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
    ```
    *(基于上游开源 [ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)，与本工作流零硬绑定；装好后在 Antigravity 侧边栏登录自己的 Google 账号即可启用检索/生图/Worker，且动作会自动进刘海 HUD。)*
-3. **如果只想安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook/HUD）**：
+3. **装完后只需 2 步开跑**：
+   - 在你主力客户端（T3 Code / Antigravity / Claude Code / Codex）登录自己的账号并重启一次加载插件与 Hook；
+   - macOS 顶部刘海（或非刘海屏顶部菜单栏）出现 `AIChannelHUD` 指示点后，若需要多 App 避让提示，按弹窗点一下开启「辅助功能」权限即可。
+4. **如果只想单独安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook/HUD）**：
    ```bash
    npx skills add xusimoooo/simo-agent-workflow -g
    ```

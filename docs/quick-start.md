@@ -27,7 +27,7 @@
 先克隆本仓库，建议先用 `--dry-run` 预演，确认不会覆盖你现有的配置文件：
 
 ```bash
-gh repo clone xusimoooo/simo-agent-workflow
+git clone https://github.com/xusimoooo/simo-agent-workflow.git
 cd simo-agent-workflow
 
 # 1. 先预演（零文件写入）
