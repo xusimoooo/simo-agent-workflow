@@ -10,7 +10,7 @@
 
 | 档位 (`--profile`) | 安装内容 | 写入路径 | 适用人群 |
 | :--- | :--- | :--- | :--- |
-| **`minimal`**（默认） | `rules/AGENTS.md`、`rules/routing-matrix.md` + 全部 `skills/` | `~/.agents/skills/`<br>`~/.gemini/config/plugins/personal-rules/rules/` | 只想直接用规则基线和 4 个开箱即用 Skill |
+| **`minimal`**（默认） | `rules/AGENTS.md`、`rules/routing-matrix.md` + 全部 5 个 `skills/` | `~/.agents/skills/`<br>`~/.gemini/config/plugins/personal-rules/rules/` | 只想直接用完整规则（含分流红线）和 5 个 Skill |
 | **`sync`** | `minimal` + `sync-ai-config` 并自动软链已安装的客户端 | 新增 `~/.local/bin/sync-ai-config` 及各客户端软链 | 同时使用 Codex / Pi / Claude Code / Antigravity / T3，想统一真源 |
 | **`full`** | `sync` + `channel_tracker.py`、`hooks.json` + 编译启动 `AIChannelHUD.app` | 新增 `hooks.json`、`hooks/`、`state.json` 与 `~/Applications/AIChannelHUD.app`（macOS） | 开箱即用 MacBook 刘海 HUD（无刘海自动退化菜单栏） |
 

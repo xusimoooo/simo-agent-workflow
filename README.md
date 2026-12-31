@@ -30,7 +30,7 @@ flowchart TB
 | **2. 多通道分流与护栏** | [rules/routing-matrix.md](rules/routing-matrix.md) · [ai-routing.png](docs/assets/ai-routing.png) | 区分本地精修、后台外派与跨模型复核，并隔离受保护主号 |
 | **3. 跨客户端 SSOT 同步** | [sync/sync-ai-config](sync/sync-ai-config) · [skills/ai-env-ops](skills/ai-env-ops/SKILL.md) | 维护一份规则与 Skill 真源，自动软链对齐 4 个客户端 |
 | **4. 全局规则与分类归档** | [rules/AGENTS.md](rules/AGENTS.md) · [docs/workspace-archive.md](docs/workspace-archive.md) | 局部样式锁、2 轮止损、可观察生效验证、项目日期目录隔离 |
-| **5. 生命周期技能库** | [sharpen](skills/sharpen/SKILL.md) · [handoff](skills/handoff/SKILL.md) · [project-audit](skills/project-audit/SKILL.md) | 动工前加深、滚动交接、Auditor+Defender 双步项目体检 |
+| **5. 生命周期与分流技能库** | [sharpen](skills/sharpen/SKILL.md) · [handoff](skills/handoff/SKILL.md) · [project-audit](skills/project-audit/SKILL.md) · [gemini-app](skills/gemini-app/SKILL.md) | 动工前加深、滚动交接、双步体检与多通道分流执行规范 |
 
 ---
 
@@ -53,7 +53,7 @@ flowchart TB
 
 ### 2. 多模型智能分流决策
 
-> 完整路由矩阵与安全护栏见 [rules/routing-matrix.md](rules/routing-matrix.md) · 配套后台派发器：`GeminiDock`（本地独立客户端任务调度器，私有仓库）
+> 完整路由矩阵与安全护栏见 [rules/routing-matrix.md](rules/routing-matrix.md) · 完整规则原文与快捷口令已直接保留在 [rules/AGENTS.md](rules/AGENTS.md) · 分流执行细节见 [skills/gemini-app/SKILL.md](skills/gemini-app/SKILL.md)
 
 ![AI 智能分流决策图](docs/assets/ai-routing.png)
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ---
 
-### 5. 开箱即用 Agent Skills
+### 5. 开箱即用 Agent Skills（5 个）
 
 | Skill | 触发 / 用途 | 核心机制 |
 | :--- | :--- | :--- |
@@ -88,8 +88,9 @@ flowchart TB
 | [handoff](skills/handoff/SKILL.md) | `/handoff` · 长对话交接 | 输出高密度交接单，区分“只输出代码块”与“固定路径滚动覆盖 `HANDOFF.md`” |
 | [project-audit](skills/project-audit/SKILL.md) | `/project-audit` · 项目瘦身 | **Auditor 找冗余 + Defender 反向举证**两步防误删，按收益×风险排序 |
 | [ai-env-ops](skills/ai-env-ops/SKILL.md) | SSOT 同步与目录迁移 | 规范跨客户端配置唯一真源与切换项目时的交付物同步迁移 |
+| [gemini-app](skills/gemini-app/SKILL.md) | 多通道分流与账号护栏参考 | `gemini-app-run` 退出码兜底、`account.py + status` 前置双校验、Flow vs 2api 与 `Pi` 防套娃 |
 
-*(外部推荐配合的上游设计类开源 Skill：`apple-design`、`ui-closeups`、`ui-motion`，可通过 `npx skills` 单独按需安装。)*
+*(注：`rules/AGENTS.md` 与 `skills/gemini-app/SKILL.md` 均未做概念阉割，原样保留了完整快捷口令与分流红线；若暂未部署 `gemini-app-run` / `account.py`，可按需将外派段落替换为你自己的子代理入口。外部推荐配合的上游设计类开源 Skill：`apple-design`、`ui-closeups`、`ui-motion`，可通过 `npx skills` 单独按需安装。)*
 
 ---
 
@@ -105,7 +106,7 @@ flowchart TB
    # 先预演看写入路径（零改动）
    bash scripts/install.sh --profile full --dry-run
 
-   # 全家桶安装（规则 + 4 Skills + 多端 SSOT 同步 + Hook + 编译启动 Mac 刘海 HUD）
+   # 全家桶安装（规则 + 5 Skills + 多端 SSOT 同步 + Hook + 编译启动 Mac 刘海 HUD）
    bash scripts/install.sh --profile full
 
    # 只装其中几层时可选：
