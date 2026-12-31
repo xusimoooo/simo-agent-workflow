@@ -392,9 +392,8 @@ install_notch_hud_app() {
   local arch
   arch="$(uname -m)"
   local clt_sdk="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
-  local sdk_env=()
   if [[ -z "${SDKROOT:-}" && -d "${clt_sdk}" ]]; then
-    sdk_env=(env "SDKROOT=${clt_sdk}")
+    export SDKROOT="${clt_sdk}"
   fi
 
   local stage_dir
@@ -403,12 +402,12 @@ install_notch_hud_app() {
   mkdir -p "${app_tmp}/Contents/MacOS" "${app_tmp}/Contents/Resources"
 
   log_info "Compiling native macOS Notch HUD (${arch})..."
-  "${sdk_env[@]}" /usr/bin/swiftc -O -target "${arch}-apple-macosx13.0" \
+  /usr/bin/swiftc -O -target "${arch}-apple-macosx13.0" \
     "${hud_src}" -o "${app_tmp}/Contents/MacOS/AIChannelHUD"
 
   if [[ -f "${icon_src}" ]] && command -v iconutil >/dev/null 2>&1; then
     local iconset="${stage_dir}/AppIcon.iconset"
-    "${sdk_env[@]}" /usr/bin/swift "${icon_src}" "${iconset}" >/dev/null
+    /usr/bin/swift "${icon_src}" "${iconset}" >/dev/null
     iconutil -c icns "${iconset}" -o "${app_tmp}/Contents/Resources/AppIcon.icns"
   fi
 
