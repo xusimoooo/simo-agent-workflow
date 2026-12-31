@@ -13,29 +13,24 @@
 
 ## 一、五层全景架构
 
-```text
-┌─────────────────────────────────────────────────────────────┐
-│ 1. 可视化感知层 · MacBook 刘海 HUD + Hook 状态追踪            │
-│    hooks/channel_tracker.py + hooks/hooks.json              │
-│    → 实时采集 T3 / 后台派发 / 外部通道的当前项目、线程与工具动作 │
-├─────────────────────────────────────────────────────────────┤
-│ 2. 多通道分流与安全护栏（Routing & Guardrails）                │
-│    rules/routing-matrix.md + docs/assets/ai-routing.png     │
-│    → 显式口令优先 + 复杂度分流 + 异构模型复核 + 主号防误消耗    │
-├─────────────────────────────────────────────────────────────┤
-│ 3. 跨客户端唯一真源同步（SSOT Sync）                         │
-│    sync/sync-ai-config + skills/ai-env-ops                  │
-│    → 一份规则与 Skill 自动软链分发至 T3 / Antigravity / Codex / Pi│
-├─────────────────────────────────────────────────────────────┤
-│ 4. 全局规则与两层归档治理（Rules & Archive Discipline）       │
-│    rules/AGENTS.md + docs/workspace-archive.md              │
-│    → 局部样式锁、2 轮止损、可观察生效验证、项目日期目录隔离     │
-├─────────────────────────────────────────────────────────────┤
-│ 5. 生命周期技能库（Agent Skills）                             │
-│    skills/{sharpen, handoff, project-audit, ai-env-ops}     │
-│    → 动工前深化、滚动上下文交接、双角色只读项目体检             │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  L1["1. 可视化感知层 · 刘海 HUD + Hook 状态追踪"]
+  L2["2. 多通道分流与安全护栏 · Routing & Guardrails"]
+  L3["3. 跨客户端唯一真源同步 · SSOT Sync"]
+  L4["4. 全局规则与两层归档 · Rules & Archive"]
+  L5["5. 生命周期技能库 · Agent Skills"]
+
+  L1 --> L2 --> L3 --> L4 --> L5
 ```
+
+| 层级 | 对应模块 | 解决的核心问题 |
+| :--- | :--- | :--- |
+| **1. 可视化感知层** | [hooks/channel_tracker.py](hooks/channel_tracker.py) · [hooks/hooks.json](hooks/hooks.json) | 把多 Agent 并发的项目、线程与工具动作实时挂到 Mac 刘海 HUD |
+| **2. 多通道分流与护栏** | [rules/routing-matrix.md](rules/routing-matrix.md) · [ai-routing.png](docs/assets/ai-routing.png) | 区分本地精修、后台外派与跨模型复核，并隔离受保护主号 |
+| **3. 跨客户端 SSOT 同步** | [sync/sync-ai-config](sync/sync-ai-config) · [skills/ai-env-ops](skills/ai-env-ops/SKILL.md) | 维护一份规则与 Skill 真源，自动软链对齐 4 个客户端 |
+| **4. 全局规则与分类归档** | [rules/AGENTS.md](rules/AGENTS.md) · [docs/workspace-archive.md](docs/workspace-archive.md) | 局部样式锁、2 轮止损、可观察生效验证、项目日期目录隔离 |
+| **5. 生命周期技能库** | [sharpen](skills/sharpen/SKILL.md) · [handoff](skills/handoff/SKILL.md) · [project-audit](skills/project-audit/SKILL.md) | 动工前加深、滚动交接、Auditor+Defender 双步项目体检 |
 
 ---
 
