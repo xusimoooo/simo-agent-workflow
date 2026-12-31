@@ -40,12 +40,15 @@ bash scripts/install.sh --profile minimal   # 仅规则 + 技能
 # bash scripts/install.sh --profile full --with-agy-gemini  # 同时装 Antigravity 侧边栏 Gemini App 插件
 ```
 
-### Antigravity 侧边栏「Gemini App」插件（可选，自己登录账号即可）
-如果你使用 Antigravity，可以加 `--with-agy-gemini`（或随时运行下方命令）安装开源插件 [`agy-gemini-app`](https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity)：
+### Antigravity / T3 Code 接入「Gemini App」开源通道（可选，自己登录账号即可）
+如果你使用 Antigravity 或希望在公开仓下直接走通 `22` / 联网检索 / 生图，可以加 `--with-agy-gemini`（或随时运行下方命令）安装开源插件 [`agy-gemini-app`](https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity)：
 ```bash
 agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
 ```
-装好重启 Antigravity 后，在左侧栏点 **Gemini App** 并点击 **Sign in with Google** 登录你自己的账号即可使用（与工作流其他部分完全解耦，且其工具调用会自动同步进刘海 HUD）。
+1. **登录与确认条款**：重启 Antigravity 后，在左侧栏点 **Gemini App**，点击 **Sign in with Google** 登录并**点一次接受 Gemini 使用条款**（确保 `termsAccepted: true`），之后工具调用会自动同步进刘海 HUD。
+2. **如果你主要在 T3 Code 里使用**：`agy plugin install` 只把插件装进 Antigravity 自己，不会自动注册到 T3 Code 的 MCP。登录完条款后，在任意 T3 会话里说一句：
+   > *“用 `t3_mcp_server_update` 把 `mcp-gemini-app`（`npx -y mcp-gemini-app --profile antigravity`）接入当前 T3 环境。”*
+   接入后即可在 T3 Code 里直接用 `22` 口令触发（公开降级模式：`gg` 自动改走 `delegate_task`）。
 
 ### 已有配置冲突与后续更新
 - **默认模式**：发现目标路径已有文件或目录时会自动跳过并打印 `[WARN]`，保护你的现有配置。

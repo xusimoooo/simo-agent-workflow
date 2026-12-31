@@ -89,7 +89,7 @@ flowchart TB
 | [project-audit](skills/project-audit/SKILL.md) | `/project-audit` · 项目瘦身 | **Auditor 找冗余 + Defender 反向举证**两步防误删，按收益×风险排序 |
 | [ai-env-ops](skills/ai-env-ops/SKILL.md) | SSOT 同步与目录迁移 | 规范跨客户端配置唯一真源与切换项目时的交付物同步迁移 |
 
-*(注：`rules/AGENTS.md` 原样保留了完整快捷口令与分流红线；若未安装对应后台派发器 `gemini-app-run` 或账号护栏脚本，可按需删减或替换为你自己的子代理入口。外部推荐配合的上游设计类开源 Skill：`apple-design`、`ui-closeups`、`ui-motion`，可通过 `npx skills` 单独按需安装。)*
+*(注：`rules/AGENTS.md` 原样保留了完整快捷口令与分流红线，并内置**双模自适应**：装有私有 `gemini-app-run` + `account.py` 时走完整私有链路；仅装开源 `agy-gemini-app` 时，`22` 自动走 `mcp-gemini-app`、`gg` 自动降级走 `delegate_task`。外部推荐配合的上游设计类开源 Skill：`apple-design`、`ui-closeups`、`ui-motion`，可通过 `npx skills` 单独按需安装。)*
 
 ---
 
@@ -117,7 +117,7 @@ flowchart TB
    # 安装时加 --with-agy-gemini，或单独运行：
    agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
    ```
-   *(基于上游开源 [ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)，与本工作流零硬绑定；装好后在 Antigravity 侧边栏登录自己的 Google 账号即可启用检索/生图/Worker，且动作会自动进刘海 HUD。)*
+   *(基于上游开源 [ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)，与本工作流零硬绑定；装好后在 Antigravity 侧边栏登录自己的 Google 账号并点一次接受条款即可；若在 **T3 Code** 里用，说一句让它用 `t3_mcp_server_update` 挂上 `npx -y mcp-gemini-app --profile antigravity` 即可直接跑通 `22`。)*
 3. **装完后只需 2 步开跑**：
    - 在你主力客户端（T3 Code / Antigravity / Claude Code / Codex）登录自己的账号并重启一次加载插件与 Hook；
    - macOS 顶部刘海（或非刘海屏顶部菜单栏）出现 `AIChannelHUD` 指示点后，若需要多 App 避让提示，按弹窗点一下开启「辅助功能」权限即可。

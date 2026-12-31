@@ -498,7 +498,9 @@ install_agy_gemini_plugin() {
     log_plan "run: ${agy_bin} plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity"
   else
     "${agy_bin}" plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extensions/antigravity
-    log_info "Installed agy-gemini-app. Open Antigravity -> Gemini App sidebar to sign in with Google."
+    log_info "Installed agy-gemini-app."
+    log_info "Next: open Antigravity -> Gemini App sidebar -> Sign in with Google & accept terms once."
+    log_info "If using T3 Code, ask your T3 thread to register MCP: npx -y mcp-gemini-app --profile antigravity (via t3_mcp_server_update)."
   fi
 }
 
