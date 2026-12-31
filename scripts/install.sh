@@ -500,13 +500,25 @@ resolve_codesign_identity() {
   fi
   if command -v security >/dev/null 2>&1; then
     local found=""
-    found="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*\([0-9A-F]\{40\}\) "\(Apple Development\|Developer ID Application\):[^"]*".*/\1/p' | head -n 1 || true)"
+    # Note: Apple Development certs without a provisioning profile fail launch with POSIX 163 on macOS;
+    # only Developer ID Application certs preserve TCC across ad-hoc rebuilds without a profile.
+    found="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*\([0-9A-F]\{40\}\) "Developer ID Application:[^"]*".*/\1/p' | head -n 1 || true)"
     if [[ -n "${found}" ]]; then
       printf '%s\n' "${found}"
       return 0
     fi
   fi
   printf '%s\n' "-"
+}
+
+compute_hud_source_sha() {
+  {
+    shasum -a 256 "${REPO_DIR}/hud/NotchHUD.swift" "${REPO_DIR}/hooks/channel_tracker.py" "${REPO_DIR}/hooks/hooks.json" 2>/dev/null || true
+    [[ -f "${REPO_DIR}/hud/generate_icon.swift" ]] && shasum -a 256 "${REPO_DIR}/hud/generate_icon.swift" 2>/dev/null || true
+    if [[ -d "${REPO_DIR}/hud/resources" ]]; then
+      find "${REPO_DIR}/hud/resources" -maxdepth 1 -type f | sort | xargs shasum -a 256 2>/dev/null || true
+    fi
+  } | shasum -a 256 | awk '{print $1}'
 }
 
 install_notch_hud_app() {
@@ -532,6 +544,18 @@ install_notch_hud_app() {
     log_warn "Skipped existing app (use --update or --force to backup & rebuild): ${HUD_APP_DIR}"
     SKIPPED_ITEMS+=("${HUD_APP_DIR}")
     return 0
+  fi
+
+  local src_sha=""
+  src_sha="$(compute_hud_source_sha)"
+  if [[ "${UPDATE}" -eq 1 && "${FORCE}" -ne 1 && -d "${HUD_APP_DIR}" && -f "${HUD_APP_DIR}/Contents/Resources/.hud-build-sha" ]]; then
+    if [[ "$(cat "${HUD_APP_DIR}/Contents/Resources/.hud-build-sha" 2>/dev/null || true)" == "${src_sha}" ]]; then
+      log_info "AIChannelHUD.app sources unchanged; skipping rebuild so macOS Accessibility grant stays intact."
+      if [[ "${NO_LAUNCH}" -ne 1 ]] && command -v open >/dev/null 2>&1; then
+        open "${HUD_APP_DIR}" || true
+      fi
+      return 0
+    fi
   fi
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -595,6 +619,7 @@ install_notch_hud_app() {
     done
     chmod 0755 "${app_tmp}/Contents/Resources/account.py" "${app_tmp}/Contents/Resources/gemini-switch" "${app_tmp}/Contents/Resources/gemini-app" 2>/dev/null || true
   fi
+  printf '%s\n' "${src_sha}" >"${app_tmp}/Contents/Resources/.hud-build-sha"
 
   cat >"${app_tmp}/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -631,13 +656,16 @@ PLIST
 
   if command -v codesign >/dev/null 2>&1; then
     if [[ "${sign_id}" == "-" ]]; then
-      codesign --force --deep --sign - "${app_tmp}" >/dev/null 2>&1 || true
-      log_warn "Signed AIChannelHUD.app with ad-hoc signature (-); if Accessibility stops working after an update, click the HUD yellow banner to reset & re-grant."
+      codesign --force --sign - "${app_tmp}" >/dev/null 2>&1 || true
+      if command -v tccutil >/dev/null 2>&1; then
+        tccutil reset Accessibility com.agent-workflow.notch-hud >/dev/null 2>&1 || true
+      fi
+      log_warn "Signed AIChannelHUD.app with ad-hoc signature (-); stale Accessibility entry reset cleanly so one toggle grants access."
     else
-      if codesign --force --deep --sign "${sign_id}" "${app_tmp}" >/dev/null 2>&1; then
-        log_info "Signed AIChannelHUD.app with persistent identity: ${sign_id} (preserves Accessibility TCC across updates)"
+      if codesign --force --sign "${sign_id}" "${app_tmp}" >/dev/null 2>&1; then
+        log_info "Signed AIChannelHUD.app with Developer ID identity: ${sign_id}"
       else
-        codesign --force --deep --sign - "${app_tmp}" >/dev/null 2>&1 || true
+        codesign --force --sign - "${app_tmp}" >/dev/null 2>&1 || true
       fi
     fi
   fi

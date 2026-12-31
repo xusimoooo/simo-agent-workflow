@@ -40,7 +40,7 @@ flowchart TB
 
 > 设计思路与 `state.json` 协议见 [docs/notch-hud-architecture.md](docs/notch-hud-architecture.md) · 纯显示端源码见 [hud/NotchHUD.swift](hud/NotchHUD.swift) · Hook 源码见 [hooks/channel_tracker.py](hooks/channel_tracker.py)
 
-本仓提供**完整版零第三方库依赖 `NotchHUD.swift`**，安装 `--profile full` 时会在 macOS 上现场编译为 `~/Applications/AIChannelHUD.app`（同时兼容 Hook `state.json`、T3 Code 本地只读 SQLite、`2api` 多账号与 5h/周额度条、**内置 `+ 登录` OAuth 按钮与 Antigravity 在线账号一键纳管**，优先使用本机 `Apple Development` 证书签名以在 `--update` 更新后保持辅助功能授权不断）：
+本仓提供**完整版零第三方库依赖 `NotchHUD.swift`**，安装 `--profile full` 时会在 macOS 上现场编译为 `~/Applications/AIChannelHUD.app`（同时兼容 Hook `state.json`、T3 Code 本地只读 SQLite、`2api` 多账号与 5h/周额度条、**内置 `+ 登录` OAuth 按钮与 Antigravity 在线账号一键纳管**；`--update` 仅在 HUD 源码变化时重编，并优先匹配 `Developer ID Application` 证书以保持辅助功能授权）：
 
 - **收起态（左右耳翼）**：左翼显示当前最高优先级通道与所在项目/动作（如 `后台 · my-app`、`T3 · 读文件`），右翼实时展示并发数与走表计时（`2路并行` / `T3·00:42`）；
 - **展开态（悬停/点击刘海）**：列出全部并发活跃任务（支持点击跳回对应 T3 线程）、最近通道流耗时与 4 通道图例。

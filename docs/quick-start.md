@@ -2,7 +2,7 @@
 
 本指南帮助你按需复用本仓库的 5 层 AI Agent 工作流，并在 **3 分钟内**完成本地配置。
 
-> **说明**：本仓库现已包含**完整版 macOS 刘海 HUD 源码（`hud/NotchHUD.swift`，含 `+ 登录` 入口、Antigravity 在线凭证一键纳管、`2api` 额度条）** 与完整执行引擎安装脚本（`geminidock` + `gemini-app-cli` + `mcp-gemini-app` + `gemini-switch` + `2api-flow`）。运行 `--profile full` 时会在本地编译安装全套工具与 `~/Applications/AIChannelHUD.app`（优先用本机 `Apple Development` 证书签名以在更新后保留辅助功能授权）；若用 Linux 或未装 Xcode Command Line Tools，仍可通过文末的 SketchyBar / Raycast 模板消费 `state.json`。
+> **说明**：本仓库现已包含**完整版 macOS 刘海 HUD 源码（`hud/NotchHUD.swift`，含 `+ 登录` 入口、Antigravity 在线凭证一键纳管、`2api` 额度条）** 与完整执行引擎安装脚本（`geminidock` + `gemini-app-cli` + `mcp-gemini-app` + `gemini-switch` + `2api-flow`）。运行 `--profile full` 时会在本地编译安装全套工具与 `~/Applications/AIChannelHUD.app`（`--update` 仅在 HUD 源码变更时重编，优先匹配 `Developer ID Application` 证书签名）；若用 Linux 或未装 Xcode Command Line Tools，仍可通过文末的 SketchyBar / Raycast 模板消费 `state.json`。
 
 ---
 
