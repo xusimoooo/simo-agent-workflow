@@ -202,6 +202,7 @@ struct T3SyncSnapshot: Equatable {
     let activeRuns: [T3SQLiteRun]
     let terminalThreadLatestAt: [String: Double]
     let recentCompleted: [T3SQLiteRun]
+    let standaloneCodexTurns: [ActiveTurn]
     let accounts: [T3ProviderAccount]
     let localCodexQuota: [String: CodexQuotaInfo]
     let prefersChinese: Bool
@@ -211,6 +212,7 @@ struct T3SyncSnapshot: Equatable {
         activeRuns: [],
         terminalThreadLatestAt: [:],
         recentCompleted: [],
+        standaloneCodexTurns: [],
         accounts: [],
         localCodexQuota: [:],
         prefersChinese: true,
@@ -218,7 +220,7 @@ struct T3SyncSnapshot: Equatable {
     )
 }
 
-struct ActiveTurn: Codable {
+struct ActiveTurn: Codable, Equatable {
     let conversationId: String?
     let channel: String
     let label: String
@@ -2785,39 +2787,154 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         providerInstanceId: String?,
         accounts: [T3ProviderAccount]
     ) -> (label: String, fullName: String) {
-        let p = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inst = (providerInstanceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let matched = accounts.first { !inst.isEmpty && $0.instanceId == inst }
-            ?? accounts.first { !p.isEmpty && $0.instanceId == p }
-        let driver: String = {
-            if let d = matched?.driver, !d.isEmpty { return d }
-            let probe = !p.isEmpty ? p : inst
-            let low = probe.lowercased()
-            if low == "codex" || low.hasPrefix("codex_") || low.hasPrefix("codex-") { return "codex" }
-            if low == "antigravity" || low.hasPrefix("antigravity_") || low.hasPrefix("antigravity-") { return "antigravity" }
-            if low == "claudeagent" || low.hasPrefix("claude") { return "claudeAgent" }
-            return p
-        }()
-        if driver == "codex" {
-            let effInst = !inst.isEmpty ? inst : p
-            if !effInst.isEmpty && effInst != "codex" {
-                let disp = matched?.displayName ?? effInst
-                let shortDisp = disp.hasPrefix("GPT") ? disp : "GPT · \(disp)"
-                return (shortDisp, shortDisp)
+        // Every run in T3's statev2.sqlite was initiated by the T3 Code host client.
+        return ("T3", "T3 主会话")
+    }
+
+    static func readStandaloneCodexTurns(
+        homeDir: URL,
+        accounts: [T3ProviderAccount],
+        now: TimeInterval
+    ) -> [ActiveTurn] {
+        var sessionRoots: [URL] = [
+            homeDir.appendingPathComponent(".codex", isDirectory: true).appendingPathComponent("sessions", isDirectory: true),
+            homeDir.appendingPathComponent(".codex-alt", isDirectory: true).appendingPathComponent("sessions", isDirectory: true),
+        ]
+        for acc in accounts where acc.driver == "codex" {
+            if let path = acc.codexHomePath, !path.isEmpty {
+                sessionRoots.append(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("sessions", isDirectory: true))
             }
-            return ("GPT", "GPT (Codex)")
         }
-        if driver == "claudeAgent" {
-            return ("Claude", "Claude")
+        var seenRootPaths: Set<String> = []
+        var uniqueRoots: [URL] = []
+        for r in sessionRoots {
+            let norm = r.standardizedFileURL.path
+            if !seenRootPaths.contains(norm) && FileManager.default.fileExists(atPath: norm) {
+                seenRootPaths.insert(norm)
+                uniqueRoots.append(r)
+            }
         }
-        if driver == "antigravity" {
-            return ("AGY", "AGY (Antigravity)")
+
+        let fm = FileManager.default
+        var candidates: [(url: URL, mtime: TimeInterval)] = []
+        for root in uniqueRoots {
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension == "jsonl" else { continue }
+                let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+                guard vals?.isRegularFile == true else { continue }
+                let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+                if mtime > 0 && (now - mtime) < 1800 {
+                    candidates.append((fileURL, mtime))
+                }
+            }
         }
-        return (p.isEmpty ? "T3" : p, p.isEmpty ? "T3 主会话" : p)
+        candidates.sort { $0.mtime > $1.mtime }
+
+        var turns: [ActiveTurn] = []
+        var seenSessionIds: Set<String> = []
+
+        for item in candidates.prefix(12) {
+            guard let fh = try? FileHandle(forReadingFrom: item.url) else { continue }
+            defer { try? fh.close() }
+            let fileSize = (try? fh.seekToEnd()) ?? 0
+            guard fileSize > 0 else { continue }
+
+            // Read first line (session_meta)
+            try? fh.seek(toOffset: 0)
+            let headData = fh.readData(ofLength: min(Int(fileSize), 8192))
+            guard let headStr = String(data: headData, encoding: .utf8),
+                  let firstLine = headStr.split(separator: "\n", maxSplits: 1).first,
+                  let metaData = firstLine.data(using: .utf8),
+                  let metaObj = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any],
+                  let metaPayload = metaObj["payload"] as? [String: Any] else {
+                continue
+            }
+
+            let originator = (metaPayload["originator"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if originator == "T3 Code" {
+                continue
+            }
+            let sessionId = (metaPayload["session_id"] as? String)
+                ?? (metaPayload["id"] as? String)
+                ?? item.url.lastPathComponent
+            guard !seenSessionIds.contains(sessionId) else { continue }
+
+            let cwd = (metaPayload["cwd"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var projName = ""
+            if !cwd.isEmpty && !cwd.contains("/.t3/scratch/") && !cwd.hasPrefix("/private/var/") && !cwd.hasPrefix("/tmp") {
+                projName = compactProjectTitle(URL(fileURLWithPath: cwd).lastPathComponent)
+            }
+
+            // Read tail (last 64KB) to inspect live task_started vs task_complete/turn_aborted
+            let tailOffset = fileSize > 65536 ? (fileSize - 65536) : 0
+            try? fh.seek(toOffset: tailOffset)
+            let tailData = fh.readDataToEndOfFile()
+            guard let tailStr = String(data: tailData, encoding: .utf8) else { continue }
+
+            var latestStartTs: TimeInterval = 0
+            var latestEndTs: TimeInterval = 0
+            var lastUserMsg: String? = nil
+            var lastToolName: String? = nil
+
+            for rawLine in tailStr.split(separator: "\n") {
+                guard let lData = rawLine.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: lData) as? [String: Any] else {
+                    continue
+                }
+                let ts = parseISO8601Timestamp(obj["timestamp"] as? String) ?? item.mtime
+                let topType = obj["type"] as? String ?? ""
+                let pl = obj["payload"] as? [String: Any]
+                if topType == "event_msg", let pl = pl {
+                    let sub = pl["type"] as? String ?? ""
+                    if sub == "task_started" {
+                        if ts >= latestStartTs { latestStartTs = ts }
+                    } else if sub == "task_complete" || sub == "turn_aborted" {
+                        if ts >= latestEndTs { latestEndTs = ts }
+                    } else if sub == "user_message" {
+                        let msg = (pl["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !msg.isEmpty { lastUserMsg = msg }
+                    }
+                } else if topType == "response_item", let pl = pl {
+                    let sub = pl["type"] as? String ?? ""
+                    if sub == "function_call" || sub == "custom_tool_call" {
+                        if let name = pl["name"] as? String, !name.isEmpty {
+                            lastToolName = name
+                        }
+                    }
+                }
+            }
+
+            if latestStartTs > 0 && latestStartTs > latestEndTs && (now - latestStartTs) < 1800 {
+                seenSessionIds.insert(sessionId)
+                turns.append(ActiveTurn(
+                    conversationId: "codex-client:\(sessionId)",
+                    channel: "t3_main",
+                    label: "GPT",
+                    fullName: "GPT (Codex)",
+                    detail: lastToolName ?? lastUserMsg ?? "运行中",
+                    projectName: projName.isEmpty ? nil : projName,
+                    threadTitle: nil,
+                    userTopic: lastUserMsg,
+                    lastStep: lastToolName,
+                    t3ThreadId: nil,
+                    t3EnvironmentId: nil,
+                    invocationNum: nil,
+                    startedAt: latestStartTs,
+                    updatedAt: item.mtime
+                ))
+            }
+        }
+        return turns
     }
 
     static func readT3SQLiteSnapshot(homeDir: URL, now: TimeInterval) -> T3SyncSnapshot {
         let accounts = loadT3ProviderAccounts(homeDir: homeDir)
+        let standaloneCodex = readStandaloneCodexTurns(homeDir: homeDir, accounts: accounts, now: now)
         let localQuotas: [String: CodexQuotaInfo] = [:]
 
         let userdataDir = homeDir
@@ -2838,6 +2955,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 activeRuns: [],
                 terminalThreadLatestAt: [:],
                 recentCompleted: [],
+                standaloneCodexTurns: standaloneCodex,
                 accounts: accounts,
                 localCodexQuota: localQuotas,
                 prefersChinese: prefersChinese,
@@ -2852,6 +2970,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 activeRuns: [],
                 terminalThreadLatestAt: [:],
                 recentCompleted: [],
+                standaloneCodexTurns: standaloneCodex,
                 accounts: accounts,
                 localCodexQuota: localQuotas,
                 prefersChinese: prefersChinese,
@@ -2995,6 +3114,7 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             activeRuns: activeRuns,
             terminalThreadLatestAt: terminalLatest,
             recentCompleted: recentCompleted,
+            standaloneCodexTurns: standaloneCodex,
             accounts: accounts,
             localCodexQuota: localQuotas,
             prefersChinese: prefersChinese,
@@ -3047,6 +3167,14 @@ final class ChannelMonitorApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 updatedAt: max(run.requestedAt, now)
             )
             merged.append(turn)
+        }
+
+        // (c) Append standalone Codex Desktop / CLI turns (originator != T3 Code)
+        for cTurn in sqliteSnapshot.standaloneCodexTurns {
+            if let cid = cTurn.conversationId, merged.contains(where: { $0.conversationId == cid }) {
+                continue
+            }
+            merged.append(cTurn)
         }
 
         let prio: [String: Int] = ["gemini_app": 40, "2api": 30, "t3_delegate": 20, "t3_main": 10]

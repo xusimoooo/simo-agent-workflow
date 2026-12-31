@@ -670,20 +670,20 @@ def channel_meta(
     if channel == "pi" and model_detail:
         meta["fullName"] = f"Pi ({model_detail})"
     elif channel == "t3_main":
-        if not t3_thread_id:
+        is_t3_host = (
+            bool(t3_thread_id)
+            or bool(os.environ.get("T3CODE_THREAD_ID"))
+            or "/.t3/" in os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "")
+        )
+        if is_t3_host:
+            meta["label"] = "T3"
+            meta["fullName"] = "T3 主会话"
+        elif os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_PROJECT_DIR"):
+            meta["label"] = "Claude"
+            meta["fullName"] = "Claude Code"
+        else:
             meta["label"] = "AGY"
             meta["fullName"] = "AGY (Antigravity)"
-        else:
-            drv = _resolve_t3_driver(t3_provider)
-            if drv == "codex":
-                meta["label"] = "GPT"
-                meta["fullName"] = "GPT (Codex)"
-            elif drv == "antigravity":
-                meta["label"] = "AGY"
-                meta["fullName"] = "AGY (Antigravity)"
-            elif drv == "claudeAgent":
-                meta["label"] = "Claude"
-                meta["fullName"] = "Claude"
     return meta
 
 
