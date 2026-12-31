@@ -121,7 +121,13 @@ flowchart TB
 3. **装完后只需 2 步开跑**：
    - 在你主力客户端（T3 Code / Antigravity / Claude Code / Codex）登录自己的账号并重启一次加载插件与 Hook；
    - macOS 顶部刘海（或非刘海屏顶部菜单栏）出现 `AIChannelHUD` 指示点后，若需要多 App 避让提示，按弹窗点一下开启「辅助功能」权限即可。
-4. **如果只想单独安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook/HUD）**：
+4. **后续更新到最新版（保留你自己的 `AGENTS.md` 定制内容）**：
+   ```bash
+   cd simo-agent-workflow
+   bash scripts/install.sh --profile full --update
+   ```
+   *(会自动 `git pull --ff-only`，备份并更新 Skills、`sync-ai-config`、Hook 与刘海 `AIChannelHUD.app` 并重启，同时保留你已有的 `AGENTS.md`；如只通过 `skills` CLI 安装，执行 `npx skills add xusimoooo/simo-agent-workflow -g -y` 即可更新 Skills。)*
+5. **如果只想单独安装 Skills（兼容 `skills` CLI，不含规则/同步/Hook/HUD）**：
    ```bash
    npx skills add xusimoooo/simo-agent-workflow -g
    ```

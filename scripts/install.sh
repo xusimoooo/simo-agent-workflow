@@ -10,6 +10,7 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PROFILE="minimal"
 DRY_RUN=0
 FORCE=0
+UPDATE=0
 NO_LAUNCH=0
 WITH_AGY_GEMINI=0
 TIMESTAMP="$(date +"%Y%m%d-%H%M%S")"
@@ -37,16 +38,18 @@ Options:
                                    minimal : Install AGENTS.md baseline + Agent Skills
                                    sync    : minimal + install sync-ai-config & link clients
                                    full    : sync + install channel_tracker.py, hooks.json & build AIChannelHUD.app (macOS)
+  --update                       Pull latest repo & update Skills/sync/Hooks/Notch HUD (keeps your AGENTS.md)
   --with-agy-gemini              Also install optional agy-gemini-app Antigravity sidebar plugin (needs agy CLI)
   --no-launch                    Build AIChannelHUD.app without opening it automatically
   --dry-run                      Preview planned actions without modifying any files
-  --force                        Backup existing target files/dirs and replace them
+  --force                        Backup existing target files/dirs (including AGENTS.md) and replace them
   -h, --help                     Show this help message
 
 Examples:
   bash scripts/install.sh --profile full --dry-run
   bash scripts/install.sh --profile sync
   bash scripts/install.sh --profile full --with-agy-gemini
+  bash scripts/install.sh --profile full --update
 EOF
 }
 
@@ -89,6 +92,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --update)
+      UPDATE=1
       shift
       ;;
     --no-launch)
@@ -154,6 +161,11 @@ install_file() {
   local src="$1"
   local dst="$2"
   local mode="${3:-0644}"
+  local allow_update="${4:-1}"
+  local can_replace=0
+  if [[ "${FORCE}" -eq 1 ]] || [[ "${UPDATE}" -eq 1 && "${allow_update}" -eq 1 ]]; then
+    can_replace=1
+  fi
 
   if [[ ! -f "${src}" ]]; then
     log_err "Missing source file: ${src}"
@@ -165,8 +177,8 @@ install_file() {
       log_info "Up to date (unchanged): ${dst}"
       return 0
     fi
-    if [[ "${FORCE}" -ne 1 ]]; then
-      log_warn "Skipped existing file (use --force to backup & overwrite): ${dst}"
+    if [[ "${can_replace}" -ne 1 ]]; then
+      log_warn "Preserved existing file (use --force to backup & overwrite): ${dst}"
       SKIPPED_ITEMS+=("${dst}")
       return 0
     fi
@@ -191,6 +203,10 @@ install_file() {
 install_dir() {
   local src="$1"
   local dst="$2"
+  local can_replace=0
+  if [[ "${FORCE}" -eq 1 || "${UPDATE}" -eq 1 ]]; then
+    can_replace=1
+  fi
 
   if [[ ! -d "${src}" ]]; then
     log_err "Missing source directory: ${src}"
@@ -198,7 +214,7 @@ install_dir() {
   fi
 
   if [[ -e "${dst}" || -L "${dst}" ]]; then
-    if [[ "${FORCE}" -ne 1 ]]; then
+    if [[ "${can_replace}" -ne 1 ]]; then
       log_warn "Skipped existing directory (use --force to backup & overwrite): ${dst}"
       SKIPPED_ITEMS+=("${dst}")
       return 0
@@ -222,9 +238,10 @@ install_dir() {
 
 install_minimal() {
   log_info "=== Step 1/minimal: Rules baseline & Agent Skills ==="
-  install_file "${REPO_DIR}/rules/plugin.json" "${PLUGIN_DIR}/plugin.json" 0644
-  install_file "${REPO_DIR}/rules/AGENTS.md" "${RULES_TARGET_DIR}/AGENTS.md" 0644
-  install_file "${REPO_DIR}/rules/routing-matrix.md" "${RULES_TARGET_DIR}/routing-matrix.md" 0644
+  install_file "${REPO_DIR}/rules/plugin.json" "${PLUGIN_DIR}/plugin.json" 0644 1
+  # Preserve user-customized rules during --update unless --force is explicitly set.
+  install_file "${REPO_DIR}/rules/AGENTS.md" "${RULES_TARGET_DIR}/AGENTS.md" 0644 0
+  install_file "${REPO_DIR}/rules/routing-matrix.md" "${RULES_TARGET_DIR}/routing-matrix.md" 0644 0
 
   ensure_dir "${SKILLS_SSOT_DIR}"
   for skill_path in "${REPO_DIR}"/skills/*; do
@@ -367,8 +384,8 @@ install_notch_hud_app() {
     return 0
   fi
 
-  if [[ -e "${HUD_APP_DIR}" && "${FORCE}" -ne 1 ]]; then
-    log_warn "Skipped existing app (use --force to backup & rebuild): ${HUD_APP_DIR}"
+  if [[ -e "${HUD_APP_DIR}" && "${FORCE}" -ne 1 && "${UPDATE}" -ne 1 ]]; then
+    log_warn "Skipped existing app (use --update or --force to backup & rebuild): ${HUD_APP_DIR}"
     SKIPPED_ITEMS+=("${HUD_APP_DIR}")
     return 0
   fi
@@ -386,6 +403,10 @@ install_notch_hud_app() {
 
   if [[ -e "${HUD_APP_DIR}" ]]; then
     backup_path "${HUD_APP_DIR}"
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -x AIChannelHUD >/dev/null 2>&1 || true
+      sleep 0.3
+    fi
     rm -rf "${HUD_APP_DIR}"
   fi
 
@@ -481,8 +502,19 @@ install_agy_gemini_plugin() {
   fi
 }
 
-log_info "Simo Agent Workflow installer | profile=${PROFILE} | dry_run=${DRY_RUN} | force=${FORCE}"
+log_info "Simo Agent Workflow installer | profile=${PROFILE} | update=${UPDATE} | dry_run=${DRY_RUN} | force=${FORCE}"
 log_info "Target HOME: ${HOME}"
+
+if [[ "${UPDATE}" -eq 1 && -d "${REPO_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_plan "run: git -C ${REPO_DIR} pull --ff-only"
+  else
+    log_info "Pulling latest updates from git..."
+    if ! git -C "${REPO_DIR}" pull --ff-only; then
+      log_warn "git pull --ff-only failed (continuing with current local checkout)."
+    fi
+  fi
+fi
 
 install_minimal
 if [[ "${PROFILE}" == "sync" || "${PROFILE}" == "full" ]]; then

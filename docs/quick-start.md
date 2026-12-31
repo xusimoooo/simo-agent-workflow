@@ -47,9 +47,10 @@ agy plugin install https://github.com/ShawTim/gemini-app2api/tree/main/extension
 ```
 装好重启 Antigravity 后，在左侧栏点 **Gemini App** 并点击 **Sign in with Google** 登录你自己的账号即可使用（与工作流其他部分完全解耦，且其工具调用会自动同步进刘海 HUD）。
 
-### 已有配置冲突怎么处理？
+### 已有配置冲突与后续更新
 - **默认模式**：发现目标路径已有文件或目录时会自动跳过并打印 `[WARN]`，保护你的现有配置。
-- **备份并覆盖**：如果你希望替换为本仓版本，加上 `--force` 参数。脚本会先把原有文件完整备份到 `~/.local/state/simo-agent-workflow/backups/<时间戳>/`，再写入新文件。
+- **更新到最新版（`--update`，推荐）**：运行 `bash scripts/install.sh --profile full --update`（或在仓库目录先 `git pull` 再执行），会自动备份并更新 Skills、`sync-ai-config`、Hook 与重新编译重启 `AIChannelHUD.app`，**同时保留你本地改过的 `AGENTS.md` 与 `routing-matrix.md`**。
+- **强制全量覆盖（`--force`）**：如果你连规则基线也想一并替换成最新版本，加上 `--force`。脚本会先把原有文件完整备份到 `~/.local/state/simo-agent-workflow/backups/<时间戳>/`，再写入新文件。
 - **多端软链冲突**：若 `~/.codex/AGENTS.md` 或 `~/.claude/CLAUDE.md` 原本是你的实体文件，`sync-ai-config` 会提示 `WARN: Skipped non-symlink existing path` 而不会覆盖。你可以把自己的个性化规则合并进 `~/.gemini/config/plugins/personal-rules/rules/AGENTS.md`，备份删掉旧实体文件后再运行 `sync-ai-config`。
 
 ---
